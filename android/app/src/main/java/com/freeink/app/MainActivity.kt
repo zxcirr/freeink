@@ -179,6 +179,8 @@ class FreeInkViewModel(application: Application) : AndroidViewModel(application)
     private val tagStore = TagStore(application)
     private var nfcAction = NfcAction.NONE
     private var uploadJob: Job? = null
+    private var connectJob: Job? = null
+    private var activeConnectKey: String? = null
     private var backgroundDisconnectJob: Job? = null
     private var idleDisconnectJob: Job? = null
     private var lastActivityAt = 0L
@@ -526,7 +528,11 @@ class FreeInkViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun connect(address: String?, name: String?) {
-        viewModelScope.launch {
+        val key = "${address.orEmpty()}|${name.orEmpty()}"
+        if (connectJob?.isActive == true && activeConnectKey == key) return
+        connectJob?.cancel()
+        activeConnectKey = key
+        connectJob = viewModelScope.launch {
             runCatching {
                 ble.scanAndAutoConnect(address, name, 10_000)
                 val info = ble.info()
@@ -550,6 +556,9 @@ class FreeInkViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun disconnect() {
+        connectJob?.cancel()
+        connectJob = null
+        activeConnectKey = null
         idleDisconnectJob?.cancel()
         idleDisconnectJob = null
         ble.disconnect()

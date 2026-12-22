@@ -13,21 +13,21 @@ import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothStatusCodes
 import android.content.Context
 import android.os.Build
+import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.ArrayDeque
 import java.util.UUID
 
@@ -243,9 +243,11 @@ class FreeInkBleManager(context: Context) {
             phase = BlePhase.SCANNING,
             name = targetName ?: "FreeInk 广播",
         )
+        Log.d("FreeInkBle", "scanAndAutoConnect start targetAddress=$targetAddress targetName=$targetName")
         drainNotifications()
         val found = CompletableDeferred<Pair<BluetoothDevice, String>>()
         val fallbackFound = CompletableDeferred<Pair<BluetoothDevice, String>>()
+        var loggedFreeInk = false
         val callback = object : android.bluetooth.le.ScanCallback() {
             override fun onScanResult(callbackType: Int, result: android.bluetooth.le.ScanResult) {
                 val device = result.device
@@ -262,6 +264,14 @@ class FreeInkBleManager(context: Context) {
                     advertisedName.startsWith("ZKC42V")
                 val freeInkCandidate = hasFreeInkService || freeInkName
                 val displayName = advertisedName.ifBlank { device.address }
+                if (!loggedFreeInk && freeInkCandidate) {
+                    loggedFreeInk = true
+                    Log.d(
+                        "FreeInkBle",
+                        "onScanResult addr=${device.address} name=$advertisedName svc=$hasFreeInkService " +
+                            "addrMatch=$addressMatches nameMatch=$nameMatches candidate=$freeInkCandidate",
+                    )
+                }
                 discoveredDevices[device.address] = device
                 discoveredCandidates[device.address] = BleDeviceCandidate(
                     address = device.address,
@@ -288,6 +298,13 @@ class FreeInkBleManager(context: Context) {
                     _state.value = _state.value.copy(name = displayName, address = device.address)
                     if (!found.isCompleted) {
                         found.complete(device to displayName)
+                    }
+                    // The waiting coroutine may already have passed the 1.5s
+                    // exact-match preference window and be waiting on the
+                    // fallback deferred; complete it too so an exact match
+                    // arriving later still wakes the scan immediately.
+                    if (!fallbackFound.isCompleted) {
+                        fallbackFound.complete(device to displayName)
                     }
                 } else if (freeInkCandidate &&
                     (targetName == null || nameMatches || hasFreeInkService)
@@ -321,23 +338,20 @@ class FreeInkBleManager(context: Context) {
                 if (targetAddress == null) {
                     found.await()
                 } else {
-                    coroutineScope {
-                        val exact = async { found.await() }
-                        val fallback = async {
-                            fallbackFound.await()
-                            delay(1500)
-                            fallbackFound.await()
-                        }
-                        select<Pair<BluetoothDevice, String>> {
-                            exact.onAwait { it }
-                            fallback.onAwait { it }
-                        }
-                    }
+                    // Prefer an exact address match for 1.5s, then fall back
+                    // to any matching FreeInk advertisement (e.g. after a tag
+                    // was written with a placeholder address). Do NOT wrap
+                    // this in coroutineScope + async + select: the unselected
+                    // async child would keep coroutineScope waiting until the
+                    // outer timeout even after a device was already found.
+                    withTimeoutOrNull(1500) { found.await() } ?: fallbackFound.await()
                 }
             }
             stopScan()
+            Log.d("FreeInkBle", "scanAndAutoConnect winner=${winner.second} ${winner.first.address}")
             connect(winner.first, winner.second)
         } catch (exc: TimeoutCancellationException) {
+            Log.e("FreeInkBle", "scanAndAutoConnect timeout targetAddress=$targetAddress targetName=$targetName")
             stopScan()
             _state.value = BleState(
                 phase = BlePhase.ERROR,
