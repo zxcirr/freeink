@@ -112,7 +112,6 @@ make BOARD=ZKC42V -j4     # → firmware/build/freeink_ZKC42V.bin
 | `SLOT=A / B` | 链接到 0x414000 / 0x444000，产物名加 `_slotA`/`_slotB`，配合 boot v0 使用 |
 | `PM=1 / 0` | 启用/关闭主循环 PM 睡眠（默认 `1` 开启，刷屏前自动 `pm_sleep_prevent` 并重初始化 SPI1） |
 | `NFC_WAKE=1 / 0` | 启用/关闭 NFC（`GPIO2` 低电平）唤醒 + 定时 `ULTRA_DEEP_SLEEP`（默认 `1` 开启） |
-| `NFC_AUTO_WRITE=1 / 0` | 实验性：冷上电时尝试通过 I²C 自动写入本板唯一 URI + AAR（默认 `0`；目前 I²C 读回尚未验证成功，请优先用 App 写 NFC） |
 | `BLE_WINDOW_MS=…` | 上电/NFC 唤醒后的蓝牙广播窗口毫秒数（默认 `30000` 即 30 秒；断开连接后直接休眠） |
 | `STARTUP_GRACE_MS=…` | 上电、NFC 唤醒或复位后的正式启动缓冲时间，默认 `5000` 毫秒。缓冲结束后才初始化 BLE 和低功耗流程 |
 | `EPDDBG=1` | DONE 通知多带 12 字节调试尾巴（等 BUSY 超时位图、耗时、BUSY 电平、SPI 错误计数） |

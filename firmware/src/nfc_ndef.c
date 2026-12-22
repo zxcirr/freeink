@@ -8,10 +8,6 @@
 #define NFC_BLOCK_SIZE  16u
 #define NFC_MAX_BLOCKS  8u   /* blocks 1..8 = 128 B user EEPROM (never touch block 0) */
 
-#if NFC_WAKE_ENABLE && NFC_AUTO_WRITE_NDEF
-volatile uint32_t g_nfc_diag[8];
-#endif
-
 static const pin_config_t nfc_i2c_pins[] = {
     {0, {PINMUX_PAD0_I2C0_SCK_CFG}, PMU_PIN_MODE_OD_PU, PMU_PIN_DRIVER_CURRENT_NORMAL},
     {1, {PINMUX_PAD1_I2C0_SDA_CFG}, PMU_PIN_MODE_OD_PU, PMU_PIN_DRIVER_CURRENT_NORMAL},
@@ -135,15 +131,6 @@ void nfc_ndef_sync_on_boot(const uint8_t ble_addr[6], const char *ble_name,
                            uint16_t width, uint16_t height)
 {
 #if NFC_WAKE_ENABLE && NFC_AUTO_WRITE_NDEF
-    g_nfc_diag[0] = 0x4E464331u;
-    g_nfc_diag[1] = drv_pmu_reboot_reason();
-    g_nfc_diag[2] = CoreDebug->DHCSR;
-    g_nfc_diag[3] = 0;
-    g_nfc_diag[4] = 0;
-    g_nfc_diag[5] = 0;
-    g_nfc_diag[6] = 0;
-    g_nfc_diag[7] = 0;
-
     /* 1. Never hijack SWD pins (GPIO0/GPIO1) when a debugger is attached. */
     if (CoreDebug->DHCSR & CoreDebug_DHCSR_C_DEBUGEN_Msk)
         return;
@@ -159,7 +146,6 @@ void nfc_ndef_sync_on_boot(const uint8_t ble_addr[6], const char *ble_name,
     if (!total)
         return;
     uint8_t nblocks = (uint8_t)(total / NFC_BLOCK_SIZE);
-    g_nfc_diag[3] = total;
 
     /* Power up NFC VCC (GPIO19) and temporarily mux GPIO0/1 to I2C0. */
     drv_gpio_write(OM_GPIO0, GPIO_MASK(PAD_NFC_EN), GPIO_LEVEL_HIGH);
@@ -176,25 +162,17 @@ void nfc_ndef_sync_on_boot(const uint8_t ble_addr[6], const char *ble_name,
        sufficient memory (>= 144 bytes, CC byte[2] >= 0x12). */
     uint8_t blk0[NFC_BLOCK_SIZE];
     if (nfc_read_block(0, blk0) && blk0[12] == 0xE1 && blk0[14] >= 0x12) {
-        g_nfc_diag[4] = 0x100u | blk0[12];
-        g_nfc_diag[5] = blk0[14];
         uint8_t cur[NFC_BLOCK_SIZE];
         for (uint8_t b = 1; b <= nblocks; b++) {
             const uint8_t *want = &expected[(b - 1u) * NFC_BLOCK_SIZE];
-            if (!nfc_read_block(b, cur)) {
-                g_nfc_diag[6]++;
+            if (!nfc_read_block(b, cur))
                 break;
-            }
             if (memcmp(cur, want, NFC_BLOCK_SIZE) != 0) {
-                if (!nfc_write_block(b, want)) {
-                    g_nfc_diag[7]++;
+                if (!nfc_write_block(b, want))
                     break;
-                }
-                g_nfc_diag[6] += 0x10000u;
             }
         }
     }
-    g_nfc_diag[2] = CoreDebug->DHCSR;
 
     /* Always restore SWD pins and cut NFC VCC immediately. */
     DRV_RCC_CLOCK_ENABLE(RCC_CLK_I2C0, 0U);
