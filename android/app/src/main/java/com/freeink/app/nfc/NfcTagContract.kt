@@ -68,28 +68,61 @@ object NfcTagContract {
         )
     }
 
-    fun writeToTag(tag: Tag, message: NdefMessage): Result<Unit> = runCatching {
+    private class NonRetryableNfcException(message: String) : Exception(message)
+
+    private fun writeOnce(tag: Tag, message: NdefMessage) {
+        val messageSize = message.toByteArray().size
         val ndef = Ndef.get(tag)
         if (ndef != null) {
             ndef.connect()
             try {
-                check(ndef.isWritable) { "NFC 标签为只读，无法写入" }
-                check(message.toByteArray().size <= ndef.maxSize) {
-                    "标签容量不足 (${message.toByteArray().size} > ${ndef.maxSize})"
+                if (!ndef.isWritable) {
+                    throw NonRetryableNfcException("NFC 标签为只读（可能已锁定），无法写入")
+                }
+                if (messageSize > ndef.maxSize) {
+                    throw NonRetryableNfcException(
+                        "标签容量不足（需要 $messageSize 字节，标签可用 ${ndef.maxSize} 字节）",
+                    )
                 }
                 ndef.writeNdefMessage(message)
             } finally {
-                ndef.close()
+                runCatching { ndef.close() }
             }
-        } else {
-            val formatable = NdefFormatable.get(tag) ?: error("不支持 NDEF 格式的标签")
-            formatable.connect()
+            return
+        }
+        val formatable = NdefFormatable.get(tag)
+            ?: throw NonRetryableNfcException(
+                "该 NFC 芯片不支持 NDEF 写入（类型：${tag.techList.joinToString("/") { it.substringAfterLast('.') }}）",
+            )
+        formatable.connect()
+        try {
+            formatable.format(message)
+        } finally {
+            runCatching { formatable.close() }
+        }
+    }
+
+    private fun describeFailure(tag: Tag, error: Throwable): String {
+        val base = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
+        val techs = tag.techList.joinToString("/") { it.substringAfterLast('.') }
+        return "$base（${error.javaClass.simpleName}，tech=$techs）"
+    }
+
+    fun writeToTag(tag: Tag, message: NdefMessage): Result<Unit> = runCatching {
+        var lastError: Throwable? = null
+        for (attempt in 1..3) {
             try {
-                formatable.format(message)
-            } finally {
-                formatable.close()
+                writeOnce(tag, message)
+                return@runCatching
+            } catch (error: NonRetryableNfcException) {
+                throw error
+            } catch (error: Exception) {
+                lastError = error
+                if (attempt < 3) Thread.sleep(180)
             }
         }
+        val error = lastError ?: IllegalStateException("未知错误")
+        throw IllegalStateException(describeFailure(tag, error), error)
     }
 
     fun readLaunchInfo(tag: Tag): TagLaunchInfo? {
@@ -115,6 +148,17 @@ object NfcTagContract {
                 ndef.close()
             }
         }.getOrNull()
+    }
+
+    @Suppress("DEPRECATION")
+    fun parseTechIntent(intent: Intent?): TagLaunchInfo? {
+        if (intent?.action != NfcAdapter.ACTION_TECH_DISCOVERED &&
+            intent?.action != NfcAdapter.ACTION_TAG_DISCOVERED
+        ) {
+            return null
+        }
+        val tag: Tag = intent.getParcelableExtra(NfcAdapter.EXTRA_TAG) ?: return null
+        return readLaunchInfo(tag) ?: TagLaunchInfo(null, null, null, null)
     }
 
     fun parseRawNdefIntent(intent: Intent?): TagLaunchInfo? {

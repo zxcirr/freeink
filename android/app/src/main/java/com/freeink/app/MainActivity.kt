@@ -357,6 +357,7 @@ class FreeInkViewModel(application: Application) : AndroidViewModel(application)
     fun handleIntent(intent: Intent?) {
         val info = NfcTagContract.parseIntent(intent)
             ?: NfcTagContract.parseRawNdefIntent(intent)
+            ?: NfcTagContract.parseTechIntent(intent)
             ?: return
         val board = boardFromTag(info.width, info.height, info.name)
         _state.update {
@@ -405,12 +406,19 @@ class FreeInkViewModel(application: Application) : AndroidViewModel(application)
 
     fun startNfcWrite(activity: Activity) {
         nfcAction = NfcAction.WRITE
-        _state.update { it.copy(nfcAction = nfcAction, status = "请将要写入的 NFC 标签贴近手机") }
+        _state.update { it.copy(nfcAction = nfcAction, status = "请将要写入的 NFC 标签贴近手机并保持不动") }
         runCatching {
-            nfc.enableReaderMode(activity) {
+            nfc.enableReaderMode(activity) { tag ->
                 activity.runOnUiThread {
-                    nfc.disableReaderMode(activity)
-                    writeNfc(it)
+                    if (nfcAction != NfcAction.WRITE) return@runOnUiThread
+                    nfcAction = NfcAction.NONE
+                    _state.update {
+                        it.copy(
+                            nfcAction = NfcAction.NONE,
+                            status = "已检测到 NFC 标签，正在写入，请保持不动…",
+                        )
+                    }
+                    writeNfc(activity, tag)
                 }
             }
         }.onFailure { error ->
@@ -421,12 +429,18 @@ class FreeInkViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun writeNfc(tag: android.nfc.Tag) {
+    private fun writeNfc(activity: Activity, tag: android.nfc.Tag) {
         val current = _state.value
         val info = current.ble
+        val saved = tagStore.load()
+        val savedMatches = saved != null &&
+            saved.width == current.board.width &&
+            saved.height == current.board.height
         val address = info.address?.takeIf { info.phase == BlePhase.CONNECTED }
+            ?: saved?.address?.takeIf { savedMatches && it.isNotBlank() }
             ?: presetNfcAddress(current.board)
         val name = info.name?.takeIf { info.phase == BlePhase.CONNECTED }
+            ?: saved?.name?.takeIf { savedMatches && it.isNotBlank() }
             ?: current.board.advertisedName
         val message = NfcTagContract.buildNdefMessage(
             address = address,
@@ -437,13 +451,18 @@ class FreeInkViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             val result = NfcTagContract.writeToTag(tag, message)
             withContext(Dispatchers.Main) {
+                nfc.disableReaderMode(activity)
                 nfcAction = NfcAction.NONE
                 _state.update {
                     it.copy(
                         nfcAction = NfcAction.NONE,
                         status = result.fold(
-                            onSuccess = { "NFC 写入成功，现在回桌面碰一碰即可自动连接" },
-                            onFailure = { "NFC 写入失败：${it.message}" },
+                            onSuccess = { "NFC 写入成功（${message.toByteArray().size} 字节），现在回桌面碰一碰即可自动打开 App 并连接" },
+                            onFailure = { error ->
+                                val detail = error.message?.takeIf { msg -> msg.isNotBlank() }
+                                    ?: error.javaClass.simpleName
+                                "NFC 写入失败：$detail"
+                            },
                         ),
                     )
                 }

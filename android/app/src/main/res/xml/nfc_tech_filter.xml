@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
+    <!-- FreeInk board NFC tag is an ISO14443-A (NTAG I2C / Type 2) tag.
+         TECH_DISCOVERED lets scanning an unformatted/blank tag still open
+         the app; full NDEF writing is handled separately in-app. -->
+    <tech-list>
+        <tech>android.nfc.tech.NfcA</tech>
+    </tech-list>
+</resources>
