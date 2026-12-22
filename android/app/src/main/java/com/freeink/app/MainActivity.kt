@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -128,6 +129,15 @@ enum class BoardType(
 ) {
     ZKC21V("ZKC21V 2.13\"", "ZKC21V", 128, 250, 250, 122),
     ZKC42V("ZKC42V 4.2\"", "ZKC42V", 400, 300, 400, 300),
+}
+
+enum class StatusImagePreset(
+    val title: String,
+    val board: BoardType,
+    val resourceId: Int,
+) {
+    WORKING("工作中", BoardType.ZKC42V, R.drawable.status_working_42),
+    TOILET("上厕所中", BoardType.ZKC21V, R.drawable.status_toilet_21),
 }
 
 data class UiState(
@@ -620,6 +630,30 @@ class FreeInkViewModel(application: Application) : AndroidViewModel(application)
                     statusBitmap = bitmap,
                     statusBitmapBoard = board,
                     status = "已生成「${kind.title}」状态图（${board.label}）",
+                )
+            }
+        }
+    }
+
+    fun generateStatusImage(preset: StatusImagePreset) {
+        viewModelScope.launch {
+            val bitmap = withContext(Dispatchers.Default) {
+                BitmapFactory.decodeResource(
+                    getApplication<Application>().resources,
+                    preset.resourceId,
+                    BitmapFactory.Options().apply { inScaled = false },
+                )
+            }
+            if (bitmap == null) {
+                _state.update { it.copy(status = "无法读取「${preset.title}」图片") }
+                return@launch
+            }
+            _state.update {
+                it.copy(
+                    statusBoard = preset.board,
+                    statusBitmap = bitmap,
+                    statusBitmapBoard = preset.board,
+                    status = "已选择「${preset.title}」图片状态牌（${preset.board.label}）",
                 )
             }
         }
@@ -1127,6 +1161,15 @@ private fun MoreScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("生成「${kind.title}」")
+                    }
+                }
+                Text("图片状态牌", style = MaterialTheme.typography.titleSmall)
+                StatusImagePreset.entries.forEach { preset ->
+                    OutlinedButton(
+                        onClick = { viewModel.generateStatusImage(preset) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("${preset.title}（${preset.board.label}）")
                     }
                 }
                 state.statusBitmap?.let {
