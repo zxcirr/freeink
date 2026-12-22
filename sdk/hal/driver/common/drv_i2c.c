@@ -62,6 +62,21 @@
 #define I2C_TX_BUSY                 (1U << 0)
 #define I2C_RX_BUSY                 (1U << 4)
 
+static void i2c_sw_timer_start(void)
+{
+    if (!(DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk)) {
+        CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+        DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+    }
+}
+
+static int i2c_sw_timed_out(uint32_t start_cycle, uint32_t timeout_ms)
+{
+    uint32_t clk = SystemCoreClock ? SystemCoreClock : 32000000u;
+    uint32_t limit = (clk / 1000u) * (timeout_ms ? timeout_ms : 50u) * 3u;
+    return (uint32_t)(DWT->CYCCNT - start_cycle) > limit;
+}
+
 /*******************************************************************************
  * TYPEDEFS
  */
@@ -464,6 +479,7 @@ om_error_t drv_i2c_master_write(OM_I2C_Type                             *om_i2c,
     uint16_t offset;
 	uint32_t main_clk;
 	uint32_t timeout_count;
+	uint32_t sw_start;
     const drv_resource_t *resource;
 
     om_i2c->ENABLE      = I2C_DISABLE;
@@ -487,17 +503,21 @@ om_error_t drv_i2c_master_write(OM_I2C_Type                             *om_i2c,
 	} else {
 	    om_i2c->TIMEOUT = (I2C_TIMEOUT_EN_TIMEOUT_MASK | timeout_count);
 	}
+    i2c_sw_timer_start();
+    sw_start = DWT->CYCCNT;
 
     offset = 0U;
     fifo_size = register_get(&resource->cap, MASK_POS(CAP_I2C_FIFO_LEVEL));
     OM_CRITICAL_BEGIN();
-    while (tx_num && (!drv_i2c_get_timeout_rawstate(om_i2c)) && (!drv_i2c_get_tx_abrt(om_i2c))) {
+    while (tx_num && (!drv_i2c_get_timeout_rawstate(om_i2c)) && (!drv_i2c_get_tx_abrt(om_i2c)) &&
+           !i2c_sw_timed_out(sw_start, timeout_ms)) {
         fifo_padding = fifo_size - om_i2c->TXFLR;
         len = tx_num > fifo_padding ? fifo_padding : tx_num;
         for (uint32_t i = 0; i < len; i++) {
             om_i2c->DATA_CMD = tx_data[offset + i];
         }
-        while ((om_i2c->TXFLR > om_i2c->TX_TL) && (!drv_i2c_get_timeout_rawstate(om_i2c)) && (!drv_i2c_get_tx_abrt(om_i2c)));
+        while ((om_i2c->TXFLR > om_i2c->TX_TL) && (!drv_i2c_get_timeout_rawstate(om_i2c)) &&
+               (!drv_i2c_get_tx_abrt(om_i2c)) && !i2c_sw_timed_out(sw_start, timeout_ms));
 
         offset += len;
         tx_num -= len;
@@ -506,7 +526,8 @@ om_error_t drv_i2c_master_write(OM_I2C_Type                             *om_i2c,
     while (
         (!(om_i2c->STATUS & I2C_STATUS_TFE_MASK) || (om_i2c->STATUS & I2C_STATUS_MST_ACTIVITY_MASK)) &&
         (!drv_i2c_get_timeout_rawstate(om_i2c)) &&
-        (!drv_i2c_get_tx_abrt(om_i2c))
+        (!drv_i2c_get_tx_abrt(om_i2c)) &&
+        !i2c_sw_timed_out(sw_start, timeout_ms)
     ){};
 
     om_i2c->INTR_MASK = 0;
@@ -514,7 +535,8 @@ om_error_t drv_i2c_master_write(OM_I2C_Type                             *om_i2c,
     NVIC_ClearPendingIRQ(resource->irq_num);
     NVIC_SetPriority(resource->irq_num, resource->irq_prio);
     NVIC_EnableIRQ(resource->irq_num);
-	if (om_i2c->RAW_INTR_STAT & I2C_INTR_TIME_OUT_MASK) {
+	if ((om_i2c->RAW_INTR_STAT & I2C_INTR_TIME_OUT_MASK) ||
+	    i2c_sw_timed_out(sw_start, timeout_ms)) {
 	    return OM_ERROR_TIMEOUT;
 	}
     if (drv_i2c_get_tx_abrt(om_i2c)) {
@@ -739,8 +761,9 @@ om_error_t drv_i2c_master_read(OM_I2C_Type                              *om_i2c,
                                uint16_t                                  rx_num,
                                uint32_t                              timeout_ms)
 {
-	uint32_t main_clk;
+                    uint32_t main_clk;
 	uint32_t timeout_count;
+	uint32_t sw_start;
     const drv_resource_t  *resource;
 
     resource = i2c_get_resource(om_i2c);
@@ -764,20 +787,28 @@ om_error_t drv_i2c_master_read(OM_I2C_Type                              *om_i2c,
 	} else {
 	    om_i2c->TIMEOUT = (I2C_TIMEOUT_EN_TIMEOUT_MASK | timeout_count);
 	}
+    i2c_sw_timer_start();
+    sw_start = DWT->CYCCNT;
     OM_CRITICAL_BEGIN();
     for (uint32_t i = 0; i < tx_num; i++) {
-        while ((!(om_i2c->STATUS & I2C_STATUS_TFNF_MASK)) && (!drv_i2c_get_timeout_rawstate(om_i2c)) && (!drv_i2c_get_tx_abrt(om_i2c)));
+        while ((!(om_i2c->STATUS & I2C_STATUS_TFNF_MASK)) && (!drv_i2c_get_timeout_rawstate(om_i2c)) &&
+               (!drv_i2c_get_tx_abrt(om_i2c)) && !i2c_sw_timed_out(sw_start, timeout_ms));
         om_i2c->DATA_CMD = tx_data[i];
     }
-    while ((!(om_i2c->STATUS & I2C_STATUS_TFE_MASK)) && (!drv_i2c_get_timeout_rawstate(om_i2c)) && (!drv_i2c_get_tx_abrt(om_i2c)));
+    while ((!(om_i2c->STATUS & I2C_STATUS_TFE_MASK)) && (!drv_i2c_get_timeout_rawstate(om_i2c)) &&
+           (!drv_i2c_get_tx_abrt(om_i2c)) && !i2c_sw_timed_out(sw_start, timeout_ms));
 
     om_i2c->CON1 = (rx_num | I2C_CON1_RX_ENABLE | I2C_CON1_READBYTES_UPDATE);
     for (uint32_t i = 0; i < rx_num; i++) {
-        while ((!(om_i2c->STATUS & I2C_STATUS_RFNE_MASK)) && (!drv_i2c_get_timeout_rawstate(om_i2c)) && (!drv_i2c_get_tx_abrt(om_i2c)) && (!drv_i2c_get_rxunder_rawstate(om_i2c)));
+        while ((!(om_i2c->STATUS & I2C_STATUS_RFNE_MASK)) && (!drv_i2c_get_timeout_rawstate(om_i2c)) &&
+               (!drv_i2c_get_tx_abrt(om_i2c)) && (!drv_i2c_get_rxunder_rawstate(om_i2c)) &&
+               !i2c_sw_timed_out(sw_start, timeout_ms));
 
         rx_data[i] = om_i2c->DATA_CMD;
     }
-    while (((om_i2c->STATUS & I2C_STATUS_RFNE_MASK) || (om_i2c->STATUS & I2C_STATUS_MST_ACTIVITY_MASK)) && (!drv_i2c_get_timeout_rawstate(om_i2c)) && (!drv_i2c_get_tx_abrt(om_i2c)) && (!drv_i2c_get_rxunder_rawstate(om_i2c)));
+    while (((om_i2c->STATUS & I2C_STATUS_RFNE_MASK) || (om_i2c->STATUS & I2C_STATUS_MST_ACTIVITY_MASK)) &&
+           (!drv_i2c_get_timeout_rawstate(om_i2c)) && (!drv_i2c_get_tx_abrt(om_i2c)) &&
+           (!drv_i2c_get_rxunder_rawstate(om_i2c)) && !i2c_sw_timed_out(sw_start, timeout_ms));
 
     OM_CRITICAL_END();
 
@@ -786,7 +817,8 @@ om_error_t drv_i2c_master_read(OM_I2C_Type                              *om_i2c,
     NVIC_ClearPendingIRQ(resource->irq_num);
     NVIC_SetPriority(resource->irq_num, resource->irq_prio);
     NVIC_EnableIRQ(resource->irq_num);
-	if (om_i2c->RAW_INTR_STAT & I2C_INTR_TIME_OUT_MASK) {
+	if ((om_i2c->RAW_INTR_STAT & I2C_INTR_TIME_OUT_MASK) ||
+	    i2c_sw_timed_out(sw_start, timeout_ms)) {
 	    return OM_ERROR_TIMEOUT;
 	}
     if (drv_i2c_get_tx_abrt(om_i2c)) {
