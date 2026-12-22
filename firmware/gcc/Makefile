@@ -53,8 +53,15 @@ endif
 
 DEFINES = CONFIG_OM6626A=1 CONFIG_LIB_PRESET_BLE_1PERIPHERAL CONFIG_AUTOCONF_PRESET _start=main $(BOARD_DEFINE)=1
 
+PM ?= 1
+NFC_WAKE ?= 1
+
 ifeq ($(PM),1)
 DEFINES += PM_SLEEP_ENABLE
+endif
+DEFINES += NFC_WAKE_ENABLE=$(NFC_WAKE)
+ifneq ($(BLE_WINDOW_MS),)
+DEFINES += BLE_ACTIVE_WINDOW_MS=$(BLE_WINDOW_MS)u
 endif
 ifeq ($(EPDDBG),1)
 DEFINES += EPD_DEBUG
@@ -116,6 +123,7 @@ SOURCES = \
     $(ROOT_DIR)$(PRJ_REL)/board.c \
     $(ROOT_DIR)$(PRJ_REL)/led.c \
     $(ROOT_DIR)$(PRJ_REL)/ble_epd.c \
+    $(ROOT_DIR)$(PRJ_REL)/nfc_ndef.c \
     $(EPD_SRC)
 
 INCLUDES = \

@@ -18,6 +18,34 @@ static void epd_power_idle(void)
 #endif
 }
 
+#ifdef PM_SLEEP_ENABLE
+__RAM_CODES("APP")
+static void pm_sleep_notify_handler(pm_sleep_state_t sleep_state, pm_status_t power_status)
+{
+    if (power_status != PM_STATUS_DEEP_SLEEP)
+        return;
+
+    if (sleep_state == PM_SLEEP_ENTRY) {
+#if !EPD_EN_ALWAYS_ON
+        board_epd_power_sleep();
+#endif
+#if NFC_WAKE_ENABLE
+        /* Ultra-deep sleep wakes via PMU hardware power-on reset on GPIO2,
+           not via Cortex-M4 NVIC. Clear the PMU latch and disable/clear every
+           NVIC & SysTick interrupt so nothing can abort WFI into cpu_reset(). */
+        board_nfc_clear_latch();
+        SysTick->CTRL = 0;
+        SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk;
+        NVIC->ICER[0] = 0xFFFFFFFFu;
+        NVIC->ICER[1] = 0xFFFFFFFFu;
+        NVIC->ICPR[0] = 0xFFFFFFFFu;
+        NVIC->ICPR[1] = 0xFFFFFFFFu;
+        NVIC_EnableIRQ(PIN_WAKEUP_IRQn);
+#endif
+    }
+}
+#endif
+
 int main(void)
 {
     struct ob_stack_param param = {
@@ -32,6 +60,9 @@ int main(void)
     drv_wdt_init(0);
     board_init();
     led_init();
+#if NFC_WAKE_ENABLE
+    board_nfc_wakeup_init(ble_epd_on_nfc_wake);
+#endif
     drv_rf_init();
     evt_init();
     evt_timer_init();
@@ -41,12 +72,11 @@ int main(void)
     ble_epd_init();
     epd_power_idle();
 
-    /* Power management (sleep between radio events), vendor ble_app_simple
-       pattern.  DISABLED BY DEFAULT: entering PM sleep broke ongoing SPI
-       transactions (drv_spi_transfer froze spinning on the TX FIFO while
-       COMMIT was flashing the panel; see docs/POWER.md).  Re-enable with
-       `make PM=1` once pm_sleep_block() guards refresh in ble_epd_task. */
 #ifdef PM_SLEEP_ENABLE
+    pm_sleep_notify_user_callback_register(pm_sleep_notify_handler);
+#if NFC_WAKE_ENABLE
+    pm_sleep_ultra_sleep_mode_enable(true);
+#endif
     pm_sleep_enable(true);
     pm_sleep_allow(PM_ID_SHELL);
 #endif
@@ -60,7 +90,7 @@ int main(void)
 
 #ifdef PM_SLEEP_ENABLE
         OM_CRITICAL_BEGIN();
-        if (evt_get_all() == 0) {
+        if (evt_get_all() == 0 && !ble_epd_has_work()) {
             pm_power_manage();
         }
         OM_CRITICAL_END();

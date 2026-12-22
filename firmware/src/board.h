@@ -25,6 +25,40 @@
 #define PAD_EPD_BUSY    3
 #define PAD_EPD_EN      7
 
+/* Dual-interface NFC tag (GT23NT081D / NTAG I2C, verified on ZKC42VM-NA &
+ * ZKC21V-N): GPIO2 is active-low Field Detect (pulls low for ~120 ms when a
+ * phone NFC field approaches, even with GPIO19 unpowered via RF harvesting).
+ * GPIO0/GPIO1 are I2C shared with SWD and intentionally left untouched here;
+ * Android auto-launch NDEF (freeink://tag?... + AAR com.freeink.app) is
+ * written once over RF via the Android app or NFC Tools (see docs/ANDROID_APP.md). */
+#define PAD_NFC_IRQ     2
+#define PAD_NFC_EN      19
+
+#define FREEINK_ANDROID_PKG     "com.freeink.app"
+#define FREEINK_NFC_URI_SCHEME  "freeink://tag"
+
+/* Auto-write this board's unique BLE address + Android AAR into the onboard
+ * Type 2 NTAG I2C chip on standalone cold power-on (skipped if SWD attached). */
+#ifndef NFC_AUTO_WRITE_NDEF
+#define NFC_AUTO_WRITE_NDEF     1
+#endif
+
+/* NFC wake + timed BLE active window:
+ *   1 = advertise for BLE_ACTIVE_WINDOW_MS on boot/wake/disconnect, then
+ *       stop advertising and enter PM_STATUS_DEEP_SLEEP until NFC wakes GPIO2.
+ *   0 = legacy always-on BLE advertising. */
+#ifndef NFC_WAKE_ENABLE
+#define NFC_WAKE_ENABLE 1
+#endif
+
+#ifndef BLE_ACTIVE_WINDOW_MS
+#define BLE_ACTIVE_WINDOW_MS (120u * 1000u)
+#endif
+
+#ifndef BLE_CONN_IDLE_MS
+#define BLE_CONN_IDLE_MS (300u * 1000u)
+#endif
+
 /* Panel power EN strategy:
  *   1 = EN stays on after first refresh (the behaviour that was verified
  *       working on both panels; costs a few uA..mA of panel standby).
@@ -82,6 +116,11 @@ extern uint32_t s_dbg_refresh_ms; /* elapsed ms in refresh */
 #endif
 
 void board_init(void);
+void board_epd_spi_init(void);
+void board_epd_power_sleep(void);
+void board_epd_power_wake(void);
+void board_nfc_wakeup_init(void (*on_wake)(void));
+void board_nfc_clear_latch(void);
 void board_epd_enable(int on);
 void board_epd_reset(int high);
 void board_epd_dc(int data);

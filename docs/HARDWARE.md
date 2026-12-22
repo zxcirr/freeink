@@ -57,6 +57,14 @@ RGB LED（仅 ZKC21V），低电平点亮：红 GPIO4、绿 GPIO18、蓝 GPIO17�
 GPIO4 兼职芯片 BOOT 脚：上电复位瞬间把它持续拉低（红灯点亮就等于拉低）会改变启动行为。
 所以上电与复位路径上红灯被显式保持为熄灭（GPIO 高）。
 
+NFC 引脚（ZKC42VM-NA / ZKC21V-N 实机出厂记录 `0x4A7100` 确认，芯片为 GT23NT081D / NTAG I²C 兼容，I²C 地址 `0x55`）：
+
+| 信号 | GPIO | 备注 |
+|---|---|---|
+| NFC_IRQ / FD | 2 | 输入上拉，低电平有效；手机 NFC 靠近拉低约 120 ms，可从 `ULTRA_DEEP_SLEEP` 直接唤醒（即使 `GPIO19=0` 也能靠射频取电触发） |
+| NFC_EN | 19 | 输出，高电平有效；仅在独立冷上电同步 NDEF 时短暂拉高，平时保持低电平零待机耗电 |
+| NFC_SCL / SDA | 0 / 1 | 与 SWCLK / SWDIO 复用；仅在 `C_DEBUGEN == 0`（无调试器）且冷上电时短暂切 I²C0 同步 Block 1..7，随后立刻恢复 SWD |
+
 ## 3. Flash 布局
 
 | 地址 | 内容 | 操作边界 |
@@ -84,7 +92,7 @@ GPIO4 兼职芯片 BOOT 脚：上电复位瞬间把它持续拉低（红灯点�
 boot v0 依次检查 A、B 槽的向量表（栈指针、复位向量、非空白条目），跳进第一个像样的槽；
 两个都坏则红灯快闪呼救。BLE DFU 与换槽记录留给 v1。
 
-尺寸账：槽上限 155,648 B，当前 2.1 bin 151,832 B（余 3,816 B）、4.2 bin 151,352 B（余 4,296 B）。
+尺寸账：槽上限 155,648 B，当前 2.1 bin 155,104 B（余 544 B）、4.2 bin 154,624 B（余 1,024 B）。
 单镜像再塞功能就爆槽，出路就是双槽布局——boot → 重定位 app 的迁移链路已经打通。
 
 ## 4. 构建
@@ -102,7 +110,9 @@ make BOARD=ZKC42V -j4     # → firmware/build/freeink_ZKC42V.bin
 |---|---|
 | `BOARD=ZKC21V / ZKC42V` | 选板（引脚、分辨率、LED 能力） |
 | `SLOT=A / B` | 链接到 0x414000 / 0x444000，产物名加 `_slotA`/`_slotB`，配合 boot v0 使用 |
-| `PM=1` | 启用主循环 PM 睡眠（宏 `PM_SLEEP_ENABLE`），默认关。PM 与刷屏的恩怨见 [BRINGUP.md](BRINGUP.md) 第 5 节 |
+| `PM=1 / 0` | 启用/关闭主循环 PM 睡眠（默认 `1` 开启，刷屏前自动 `pm_sleep_prevent` 并重初始化 SPI1） |
+| `NFC_WAKE=1 / 0` | 启用/关闭 NFC（`GPIO2` 低电平）唤醒 + 定时 `ULTRA_DEEP_SLEEP`（默认 `1` 开启） |
+| `BLE_WINDOW_MS=…` | NFC 唤醒/上电/断开后的蓝牙广播窗口毫秒数（默认 `120000` 即 2 分钟） |
 | `EPDDBG=1` | DONE 通知多带 12 字节调试尾巴（等 BUSY 超时位图、耗时、BUSY 电平、SPI 错误计数） |
 | `SDK_ROOT=…` | 默认用仓库内 `sdk/`（BSD-3，出处见 `sdk/NOTICE`）；也可指向完整官方 SDK（OnMicro/OM6626_SDK） |
 

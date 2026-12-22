@@ -3,5 +3,7 @@
 
 void ble_epd_init(void);
 void ble_epd_task(void);
+void ble_epd_on_nfc_wake(void);
+int  ble_epd_has_work(void);
 
 #endif

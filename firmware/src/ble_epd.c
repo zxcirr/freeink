@@ -28,12 +28,14 @@
 #include <string.h>
 #include "om.h"
 #include "om_driver.h"
+#include "evt_timer.h"
 #include "omble.h"
 #include "pm.h"
 #include "board.h"
 #include "epd.h"
 #include "ble_epd.h"
 #include "led.h"
+#include "nfc_ndef.h"
 
 #define EPD_SERVICE_UUID_BYTES \
     { 0x9E, 0xCA, 0xDC, 0x24, 0x0E, 0xE5, 0xA9, 0xE0, \
@@ -93,22 +95,35 @@ static uint8_t s_format;
 static uint8_t s_transfer_active;
 static volatile uint8_t s_pending;   /* 1 = display image, 2 = clear */
 static uint8_t s_pending_seq;
+static volatile uint8_t s_nfc_wake_pending;
+static uint8_t s_adv_active;
+#if NFC_WAKE_ENABLE
+static evt_timer_t s_sleep_timer;
+static evt_timer_t s_conn_idle_timer;
+#endif
 
+/* Primary ADV payload (29 bytes <= 31-byte legacy limit): Flags (3B) +
+ * Shortened Local Name (8B) + Complete 128-bit Service UUID (18B).
+ * Keeping the service UUID in the primary ADV packet lets Android discover
+ * the tag on the very first packet after NFC wake without waiting for SCAN_RSP. */
 static uint8_t s_adv[] = {
     0x02, 0x01, 0x06,
-    0x07, 0x09, 'Z', 'K', 'C', '4', '2', 'V'
-};
-
-static uint8_t s_scan[] = {
+    0x07, 0x08, 'Z', 'K', 'C', '4', '2', 'V',
     0x11, 0x07,
     0x9E, 0xCA, 0xDC, 0x24, 0x0E, 0xE5, 0xA9, 0xE0,
     0x93, 0xF3, 0xA3, 0xB5, 0x01, 0x00, 0x40, 0x6E
 };
 
+/* Scan response carries the Complete Local Name with per-board 4-hex suffix,
+ * e.g. "ZKC42V-7E4C", derived from this board's unique BLE MAC. */
+static uint8_t s_scan[] = {
+    0x0C, 0x09, 'Z', 'K', 'C', '4', '2', 'V', '-', '0', '0', '0', '0'
+};
+
 #if defined(BOARD_ZKC21V)
-static uint8_t s_random_addr[6] = { 0xC0, 0x21, 0x00, 0x00, 0x5A, 0xA5 };
+static uint8_t s_random_addr[6] = { 0xC0, 0x21, 0x00, 0x00, 0x5A, 0xE5 };
 #else
-static uint8_t s_random_addr[6] = { 0xC0, 0x42, 0x00, 0x00, 0x5A, 0xA5 };
+static uint8_t s_random_addr[6] = { 0xC0, 0x42, 0x00, 0x00, 0x5A, 0xE5 };
 #endif
 static ob_adv_param_t s_adv_param;
 static ob_data_t s_adv_data = { s_adv, sizeof(s_adv) };
@@ -194,18 +209,68 @@ static void adv_start(void)
     s_adv_param.tx_pwr = 0;
     s_adv_param.filter_policy = OB_ADV_FILTER_NONE;
     s_adv_param.prim_ch_map = OB_ADV_CH_ALL;
-    s_adv_param.prim_intv_min = 0xA0;
-    s_adv_param.prim_intv_max = 0xA0;
+    /* 50 ms advertising interval (0x50 * 0.625 ms) for fast Android discovery
+       right after NFC tap wake; deep sleep shuts radio off after 2 min. */
+    s_adv_param.prim_intv_min = 0x50;
+    s_adv_param.prim_intv_max = 0x50;
     s_adv_param.adv_properties = OB_ADV_PROP_LEGACY_IND;
     s_adv_param.local_addr = s_random_addr;
     s_adv_param.peer_addr = NULL;
+    s_adv_active = 1;
     ob_gap_adv_start(0, &s_adv_param, &s_adv_data, &s_scan_data);
 }
+
+#if NFC_WAKE_ENABLE
+static void adv_stop(void)
+{
+    if (!s_adv_active)
+        return;
+    s_adv_active = 0;
+    ob_gap_adv_stop(0);
+}
+
+static void adv_timeout_cb(evt_timer_t *timer, void *param)
+{
+    (void)timer;
+    (void)param;
+    if (s_conn_idx == INVALID_CONN) {
+        adv_stop();
+        led_set_pattern(LED_OFF);
+    }
+}
+
+static void arm_adv_window(void)
+{
+    evt_timer_set(&s_sleep_timer, BLE_ACTIVE_WINDOW_MS,
+                  EVT_TIMER_ONE_SHOT, adv_timeout_cb, NULL);
+}
+
+static void conn_idle_timeout_cb(evt_timer_t *timer, void *param)
+{
+    (void)timer;
+    (void)param;
+    if (s_conn_idx != INVALID_CONN && !s_pending) {
+        ob_gap_disconnect(s_conn_idx, 0x13);
+    }
+}
+
+static void arm_conn_idle_timer(void)
+{
+    if (s_conn_idx != INVALID_CONN) {
+        evt_timer_set(&s_conn_idle_timer, BLE_CONN_IDLE_MS,
+                      EVT_TIMER_ONE_SHOT, conn_idle_timeout_cb, NULL);
+    }
+}
+#endif
 
 static void handle_command(const uint8_t *data, uint16_t len)
 {
     if (len < 2)
         return;
+
+#if NFC_WAKE_ENABLE
+    arm_conn_idle_timer();
+#endif
 
     uint8_t opcode = data[0];
     uint8_t seq = data[1];
@@ -304,6 +369,9 @@ static void handle_data(const uint8_t *data, uint16_t len)
 {
     if (!s_transfer_active || len < 4)
         return;
+#if NFC_WAKE_ENABLE
+    arm_conn_idle_timer();
+#endif
     uint32_t offset = rd32(data);
     uint16_t n = len - 4;
     if (offset != s_received || offset + n > s_expected) {
@@ -318,8 +386,13 @@ static void ble_event_cb(uint16_t evt_id, const omble_evt_t *evt)
     switch (evt_id) {
     case OB_GAP_EVT_CONNECTED:
         s_conn_idx = evt->gap.conn_idx;
+        s_adv_active = 0;
         s_mtu = 23;
         reset_transfer();
+#if NFC_WAKE_ENABLE
+        evt_timer_del(&s_sleep_timer);
+        arm_conn_idle_timer();
+#endif
         led_set_connected(1);
         break;
 
@@ -328,6 +401,17 @@ static void ble_event_cb(uint16_t evt_id, const omble_evt_t *evt)
         reset_transfer();
         led_set_connected(0);
         adv_start();
+#if NFC_WAKE_ENABLE
+        evt_timer_del(&s_conn_idle_timer);
+        arm_adv_window();
+#endif
+        break;
+
+    case OB_GAP_EVT_ADV_STATE_CHANGED:
+        if (evt->gap.adv_state_changed.state == OB_GAP_ADV_ST_STARTED)
+            s_adv_active = 1;
+        else
+            s_adv_active = 0;
         break;
 
     case OB_GATT_EVT_MTU_EXCHANGED:
@@ -351,28 +435,142 @@ static void ble_event_cb(uint16_t evt_id, const omble_evt_t *evt)
     }
 }
 
+static int addr_is_valid(const uint8_t a[6])
+{
+    int all0 = 1, allf = 1;
+    for (int i = 0; i < 6; i++) {
+        if (a[i] != 0x00) all0 = 0;
+        if (a[i] != 0xFF) allf = 0;
+    }
+    return !all0 && !allf;
+}
+
+/* Read factory BD_ADDRESS (tag 0x01, len 6) from OnMicro CONF sector
+ * (0x4FE000 on 1 MiB boards, or 0x4FF000 fallback). Read-only XIP scan. */
+static int read_factory_conf_addr(uint32_t base, uint8_t out[6])
+{
+    const uint8_t *sec = (const uint8_t *)base;
+    if (sec[0] != 'C' || sec[1] != 'O' || sec[2] != 'N' || sec[3] != 'F')
+        return 0;
+
+    uint32_t off = 0x100;
+    while (off + 3 <= 0x1000) {
+        uint8_t tag = sec[off];
+        if (tag == 0xFF || tag == 0x00)
+            break;
+        uint16_t len = (uint16_t)sec[off + 1] | ((uint16_t)sec[off + 2] << 8);
+        if (off + 3 + len > 0x1000)
+            break;
+        if (tag == 0x01 && len == 6 && addr_is_valid(&sec[off + 3])) {
+            memcpy(out, &sec[off + 3], 6);
+            return 1;
+        }
+        off += 3 + len;
+    }
+    return 0;
+}
+
+static void derive_unique_ble_addr(uint8_t out[6])
+{
+    uint8_t raw[6];
+    if (read_factory_conf_addr(0x004FE000u, raw) ||
+        read_factory_conf_addr(0x004FF000u, raw)) {
+        memcpy(out, raw, 6);
+        /* BLE Core Spec static random address requires two MSBs == 0b11. */
+        out[5] |= 0xC0u;
+        return;
+    }
+
+    /* Fallback: derive deterministic 48-bit ID from chip eFuse (CP/UID). */
+    uint8_t efuse[EFUSE_TOTAL_SIZE];
+    drv_efuse_init();
+    drv_efuse_read(0, efuse, sizeof(efuse));
+    uint32_t h1 = crc32(efuse, sizeof(efuse));
+    uint32_t h2 = crc32(efuse + 16, 16) ^ 0xA55A1234u;
+    if (h1 != 0 && h1 != 0xFFFFFFFFu) {
+        out[0] = (uint8_t)(h1 & 0xFFu);
+        out[1] = (uint8_t)((h1 >> 8) & 0xFFu);
+        out[2] = (uint8_t)((h1 >> 16) & 0xFFu);
+        out[3] = (uint8_t)((h1 >> 24) & 0xFFu);
+        out[4] = (uint8_t)(h2 & 0xFFu);
+        out[5] = (uint8_t)(((h2 >> 8) & 0x3Fu) | 0xC0u);
+    }
+}
+
+static char hex_nibble(uint8_t v)
+{
+    v &= 0x0Fu;
+    return (char)(v < 10 ? ('0' + v) : ('A' + (v - 10)));
+}
+
 void ble_epd_init(void)
 {
     uint16_t handle = 0;
 
-    /* Update the advertised name without relying on a writable string. */
+    derive_unique_ble_addr(s_random_addr);
+
+    /* Update primary ADV shortened name ("ZKC42V"/"ZKC21V") and scan response
+       complete name ("ZKC42V-XXXX"/"ZKC21V-XXXX") using the board's MAC tail. */
     const char *name = BLE_NAME;
     uint8_t n = 0;
     while (name[n] && n < 6) {
         s_adv[5 + n] = (uint8_t)name[n];
+        s_scan[2 + n] = (uint8_t)name[n];
         n++;
     }
     s_adv[3] = n + 1;
+    s_scan[2 + n]     = '-';
+    s_scan[2 + n + 1] = (uint8_t)hex_nibble(s_random_addr[1] >> 4);
+    s_scan[2 + n + 2] = (uint8_t)hex_nibble(s_random_addr[1]);
+    s_scan[2 + n + 3] = (uint8_t)hex_nibble(s_random_addr[0] >> 4);
+    s_scan[2 + n + 4] = (uint8_t)hex_nibble(s_random_addr[0]);
+    s_scan[0] = n + 6;
+
+    /* Sync this board's unique BLE address & name into its NFC tag EEPROM
+       on cold power-on (only when no SWD debugger is attached). */
+    char full_name[14];
+    memcpy(full_name, &s_scan[2], n + 5);
+    full_name[n + 5] = '\0';
+    nfc_ndef_sync_on_boot(s_random_addr, full_name, EPD_WIDTH, EPD_HEIGHT);
 
     ob_gatts_add_service(&serv, &handle);
     s_start_handle = handle;
     ob_event_callback_reg(ble_event_cb);
     adv_start();
+#if NFC_WAKE_ENABLE
+    arm_adv_window();
+#endif
     led_set_connected(0);
+}
+
+void ble_epd_on_nfc_wake(void)
+{
+    s_nfc_wake_pending = 1;
+}
+
+int ble_epd_has_work(void)
+{
+    return (s_pending != 0) || (s_nfc_wake_pending != 0);
 }
 
 void ble_epd_task(void)
 {
+    if (s_nfc_wake_pending) {
+        s_nfc_wake_pending = 0;
+#if NFC_WAKE_ENABLE
+        board_epd_power_wake();
+        if (s_conn_idx == INVALID_CONN) {
+            if (!s_adv_active) {
+                adv_start();
+                led_set_connected(0);
+            }
+            arm_adv_window();
+        } else {
+            arm_conn_idle_timer();
+        }
+#endif
+    }
+
     if (!s_pending)
         return;
 
@@ -381,13 +579,16 @@ void ble_epd_task(void)
     s_pending = 0;
 
     if (op == 1) {
+#if NFC_WAKE_ENABLE
+        evt_timer_del(&s_conn_idle_timer);
+#endif
 #ifdef PM_SLEEP_ENABLE
-        /* The whole refresh (init + RAM writes + BUSY polling) must run
-           with system sleep prevented: the BLE controller otherwise
-           transitions the chip to sleep at an event boundary mid-SPI and
-           drv_spi_transfer freezes on the TX FIFO (2026-11 incident). */
+        /* Prevent light sleep during the full refresh and re-init SPI1,
+           since drv_spi has no sleep restore callback after PM_STATUS_SLEEP. */
         pm_sleep_prevent(PM_ID_USER0);
 #endif
+        board_epd_power_wake();
+        board_epd_spi_init();
         if (s_format == 3) {
             epd_show_indexed(s_image);
         } else {
@@ -395,6 +596,9 @@ void ble_epd_task(void)
         }
 #ifdef PM_SLEEP_ENABLE
         pm_sleep_allow(PM_ID_USER0);
+#endif
+#if NFC_WAKE_ENABLE
+        arm_conn_idle_timer();
 #endif
         led_set_pattern(LED_SUCCESS);
 #ifdef EPD_DEBUG
@@ -411,12 +615,20 @@ void ble_epd_task(void)
         notify(done, sizeof(done));
 #endif
     } else if (op == 2) {
+#if NFC_WAKE_ENABLE
+        evt_timer_del(&s_conn_idle_timer);
+#endif
 #ifdef PM_SLEEP_ENABLE
         pm_sleep_prevent(PM_ID_USER0);
 #endif
+        board_epd_power_wake();
+        board_epd_spi_init();
         epd_clear();
 #ifdef PM_SLEEP_ENABLE
         pm_sleep_allow(PM_ID_USER0);
+#endif
+#if NFC_WAKE_ENABLE
+        arm_conn_idle_timer();
 #endif
         led_set_pattern(LED_SUCCESS);
 #ifdef EPD_DEBUG

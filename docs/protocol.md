@@ -124,3 +124,28 @@ DATA F0 00 00 00 <240 bytes>
 CMD  03 03 <crc32>                 -> 83 03 00
                                      E2 03 00
 ```
+
+## NFC auto-launch NDEF contract
+
+Boards with NFC (e.g. ZKC42VM-NA, ZKC21V-N) stay in `ULTRA_DEEP_SLEEP` with BLE
+off until an NFC RF field pulls `GPIO2` low (~120 ms), which wakes OM6626 for a
+2-minute BLE window (reset to a full 2 minutes after each BLE disconnect).
+
+On standalone cold power-on (`C_DEBUGEN == 0`, no SWD attached), `nfc_ndef.c`
+automatically provisions a 2-record NDEF message into the onboard Type 2 NFC
+EEPROM (blocks 1..7 only; Block 0 UID/lock/CC is strictly read-only) so every
+board advertises its own unique BLE address directly over NFC:
+
+- **Record 1 (Well-Known URI, `TNF=0x01`, type `U`)**:
+  `freeink://tag?v=1&addr=<UNIQUE_BLE_MAC>&name=ZKC42V-XXXX&w=400&h=300`
+  (Each board automatically derives a unique BLE Static Random MAC from its
+  factory `CONF` sector at `0x4FE000` or chip eFuse, and appends the last two
+  MAC bytes to its Complete Local Name, e.g. `ZKC42V-7E4C`.)
+- **Record 2 (Android Application Record, `TNF=0x04`, type `android.com:pkg`)**:
+  `com.freeink.app`
+
+The primary BLE advertising packet carries the Shortened Local Name and 128-bit
+Service UUID (29 bytes, 50 ms interval) so Android locates the woken tag within
+~1 s, while the scan response carries the full unique name (`ZKC42V-XXXX`).
+The Android app also supports rewriting this NDEF message over RF as a fallback
+(see `host/nfc_ndef.py` and `docs/ANDROID_APP.md`).

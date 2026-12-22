@@ -75,6 +75,8 @@ void led_set_pattern(led_pattern_t pattern)
 {
     s_pattern = pattern;
     s_pattern_start_ms = now_ms();
+    if (pattern == LED_OFF)
+        led_apply(0, 0, 0);
 }
 
 void led_set_connected(int connected)
