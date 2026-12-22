@@ -25,9 +25,9 @@ t ≈ 5.4-5.8 s  OM6626 完成启动缓冲、冷启与 32K 校准，发出首包
 t ≈ 6 s         App 扫到目标设备，立刻 connectGatt → MTU 247 → INFO → 进入传图界面
 ```
 
-> **NFC 标签由 Android App 写入，或临时使用 `NFC_AUTO_WRITE=1` 冷上电自动写入（`firmware/src/nfc_ndef.c`）**
+> **NFC 标签由 Android App 写入（`firmware/src/nfc_ndef.c` 的 `NFC_AUTO_WRITE=1` 自动写路径仍为实验性，默认关闭）**
 >
-> 固件默认 `NFC_AUTO_WRITE_NDEF=0`，避免冷启动通过 `GPIO0/1`（I²C）操作 NFC 时占用 SWD 引脚。连接墨水屏后在 App「更多 → 写入一碰启动 NFC 标签」可把当前板子的真实 BLE 地址与名称（`freeink://tag?...` + AAR `com.freeink.app`）写入 NFC 标签；也可以仅烧录一次 `make BOARD=ZKC42V NFC_AUTO_WRITE=1` 的固件，冷上电时固件会通过 I²C 自动写入同样的 NDEF 内容（Block 1..7），完成后恢复 SWD 引脚。I²C 驱动带硬件+软件双重超时保护，不会卡死主循环。
+> 固件默认 `NFC_AUTO_WRITE_NDEF=0`。连接墨水屏后在 App「更多 → 写入一碰启动 NFC 标签」即可把当前板子的真实 BLE 地址与名称（`freeink://tag?...` + AAR `com.freeink.app`）写入 NFC 标签，支持多板各自写入自己的地址。实验性 `make BOARD=ZKC42V NFC_AUTO_WRITE=1` 路径已加 I²C 软件超时保护，不会卡死主循环，但当前实机 I²C 读回尚未成功，暂不建议依赖。
 
 ---
 
