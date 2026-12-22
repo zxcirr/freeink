@@ -38,21 +38,26 @@
 #define FREEINK_NFC_URI_SCHEME  "freeink://tag"
 
 /* Auto-write this board's unique BLE address + Android AAR into the onboard
- * Type 2 NTAG I2C chip on standalone cold power-on (skipped if SWD attached). */
+ * Type 2 NTAG I2C chip on standalone cold power-on (skipped if SWD attached).
+ * Disabled by default: the I2C sync path can lock GPIO0/1 and prevent SWD
+ * recovery. The Android app can provision/repair the NDEF after connecting. */
 #ifndef NFC_AUTO_WRITE_NDEF
-#define NFC_AUTO_WRITE_NDEF     1
+#define NFC_AUTO_WRITE_NDEF     0
 #endif
 
 /* NFC wake + timed BLE active window:
- *   1 = advertise for BLE_ACTIVE_WINDOW_MS on boot/wake/disconnect, then
- *       stop advertising and enter PM_STATUS_DEEP_SLEEP until NFC wakes GPIO2.
+ *   1 = advertise for BLE_ACTIVE_WINDOW_MS after cold boot / NFC wake, then
+ *       stop advertising and enter PM_STATUS_DEEP_SLEEP. On disconnect go
+ *       straight back to sleep instead of starting another advertising
+ *       window: reconnect requires an NFC tap (or a power cycle). This is
+ *       the NFC-activated, low-power mode.
  *   0 = legacy always-on BLE advertising. */
 #ifndef NFC_WAKE_ENABLE
 #define NFC_WAKE_ENABLE 1
 #endif
 
 #ifndef BLE_ACTIVE_WINDOW_MS
-#define BLE_ACTIVE_WINDOW_MS (120u * 1000u)
+#define BLE_ACTIVE_WINDOW_MS (30u * 1000u)
 #endif
 
 #ifndef BLE_CONN_IDLE_MS

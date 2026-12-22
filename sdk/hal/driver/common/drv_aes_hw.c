@@ -73,7 +73,7 @@
  * @param[in] output  output 16
  *******************************************************************************
  */
-static void aes_hw_encrypt(bool is_256, const uint8_t key[32], const uint8_t input[16], uint8_t output[16])
+static void aes_hw_encrypt(bool is_256, const uint8_t *key, const uint8_t input[16], uint8_t output[16])
 {
     uint32_t ctrl_reg;
     uint32_t key_len;

@@ -8,8 +8,8 @@
 
 固件侧（`firmware/`）已实现并实测通过：
 - 平时处于 **`ULTRA_DEEP_SLEEP`**（关蓝牙、关 RAM，待机微安级）。
-- 手机亮屏开启 NFC 贴近价签时，板载 NFC 芯片仅靠 13.56 MHz 射频取电即可将 OM6626 的 `GPIO2` 拉低约 **120 ms**，触发芯片硬件冷启动，约 **0.4–0.8 秒**内发出首包 BLE 广播（主广播包 29 字节同时携带完整名称与 128-bit 服务 UUID，广播间隔 `50 ms`）。
-- 广播窗口默认 **2 分钟（120 s）**：连上蓝牙后暂停休眠计时（含 5 分钟无操作保底断连）；**断开连接后重新计算完整的 2 分钟窗口**，超时自动停广播回到 `ULTRA_DEEP_SLEEP`。
+- 手机亮屏开启 NFC 贴近价签时，板载 NFC 芯片仅靠 13.56 MHz 射频取电即可将 OM6626 的 `GPIO2` 拉低约 **120 ms**，触发芯片硬件冷启动。固件保留默认 **5 秒正式启动缓冲**后，约 **5.4–5.8 秒**发出首包 BLE 广播（主广播包 29 字节同时携带完整名称与 128-bit 服务 UUID，广播间隔 `50 ms`）。
+- 广播窗口默认 **30 秒**：连上蓝牙后保持连接（App 离开前台约 3 秒或 2 分钟无操作会自动断开），**断开连接后直接停广播回到 `ULTRA_DEEP_SLEEP`**，下次使用需再次 NFC 唤醒或重新上电。
 
 ### 手机一碰自动启动 App + 自动连蓝牙时序
 
@@ -21,13 +21,13 @@ t ≈ 5 ms       价签 NFC 芯片拉低 GPIO2，OM6626 从 ULTRA_DEEP_SLEEP 硬
 t ≈ 100 ms     手机读完 NDEF（Record 1: freeink://tag?... + Record 2: AAR com.freeink.app）
 t ≈ 150 ms     Android 系统按 AAR 直接拉起 com.freeink.app（无弹窗选择），投递 ACTION_NDEF_DISCOVERED
 t ≈ 300 ms     App 进入前台，解析 addr=A5:5A:00:00:42:C0，启动 BLE 扫描（最长等待 10s）
-t ≈ 500-800 ms OM6626 完成冷启与 32K 校准，发出首包 BLE 广播（含名称 + Service UUID）
-t ≈ 900 ms     App 扫到目标设备，立刻 connectGatt → MTU 247 → INFO → 进入传图界面
+t ≈ 5.4-5.8 s  OM6626 完成启动缓冲、冷启与 32K 校准，发出首包 BLE 广播（含名称 + Service UUID）
+t ≈ 6 s         App 扫到目标设备，立刻 connectGatt → MTU 247 → INFO → 进入传图界面
 ```
 
-> **固件已内置“独立上电自动写 NFC 地址”（`firmware/src/nfc_ndef.c`）**  
-> 刷完同一份固件后，只要**拔掉 SWD 线并冷上电一次**：固件确认 `C_DEBUGEN == 0`（无调试器连接）且非 NFC 唤醒重启时，会短暂通过 `GPIO0/1`（I²C0）核验 NFC 芯片 Block 0 的 Type 2 CC 头（`0xE1`，**绝不写 Block 0 的 UID/锁定位/CC**），仅在用户区 Block 1..7 内容不一致时自动写入本板唯一 URI（含真实 MAC 和 `ZKC42V-XXXX`）与 AAR（`com.freeink.app`），随后立刻恢复 `GPIO0/1` 为 SWD 并断电 `GPIO19`。  
-> 也就是说**三块板刷同一份 `.bin`、各自通电一次后，每块板就自动在自己的 NFC 里带上了各自唯一的 BLE 地址**；Android App 仍保留「写入一碰启动标签」按钮作为手动改写/兜底工具。
+> **NFC 标签由 Android App 写入（`firmware/src/nfc_ndef.c` 的开机自动写默认关闭）**
+>
+> 固件默认 `NFC_AUTO_WRITE_NDEF=0`，避免冷启动通过 `GPIO0/1`（I²C）操作 NFC 时占用 SWD 引脚或影响恢复。连接墨水屏后在 App「更多 → 写入一碰启动 NFC 标签」即可把当前板子的真实 BLE 地址与名称（`freeink://tag?...` + AAR `com.freeink.app`）写入 NFC 标签，支持多板各自写入自己的地址。
 
 ---
 
@@ -235,7 +235,7 @@ object NfcTagContract {
 3. **API 33+ 兼容写法**：
    - 写特征值：API 33+ 用 `gatt.writeCharacteristic(char, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)`，低版本先赋值再 `gatt.writeCharacteristic(char)`。
    - 读 Notify：同时覆写新旧两个 `onCharacteristicChanged` 回调，并把通知字节推入 `Channel<ByteArray>(Channel.UNLIMITED)`。
-4. **主动断连释放固件 2 分钟计时**：用户点「断开」或离开 App 时，依次调用 `gatt.disconnect()` 并在 `STATE_DISCONNECTED` 后调用 `gatt.close()`，避免系统挂着假连接拖延价签休眠。
+4. **主动断连释放固件休眠**：用户点「断开」、离开 App 或前台 2 分钟无操作时调用 `gatt.disconnect()`，固件断开后立即回到超深睡；App 不发送跨会话的后台重连请求。
 
 ### 4.3 命令帧与状态码
 
@@ -395,9 +395,9 @@ object BwrQuantizer {
 1. **权限正常**：Android 12+ 首次启动正常申请 `BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT`，拒绝时有清晰提示不崩溃。
 2. **写入一碰启动标签**：连上 `ZKC42V`（或 `ZKC21V`）后点「写入一碰启动 NFC 标签」贴近价签 → 提示写入成功（可用 NFC Tools 复查确认存在 `freeink://tag?...` 与 `com.freeink.app` 两条记录）。
 3. **桌面一碰自动启动 + 自动连接（核心验收）**：
-   - 先让价签静置 2 分钟进入 `ULTRA_DEEP_SLEEP`（确认蓝牙搜不到）；
+   - 先让墨水屏断开连接进入 `ULTRA_DEEP_SLEEP`（确认蓝牙搜不到）；
    - 关闭/滑掉 FreeInk App，停留在手机系统桌面（亮屏解锁）；
-   - 用手机背面 NFC 轻触价签 1 秒 → **手机自动拉起 FreeInk App（无弹窗选择）**，并在 **1–3 秒内自动搜到并连上该价签**、`INFO` 正确返回尺寸。
-4. **相册传图与方向验证**：选带黑/白/红的照片调节阈值和抖动 → 预览与发送进度 0→100% → 等待约 20 秒收到 `0xE2` → 屏幕显示与手机预览一致（2.13" 无镜像、无裁切错位）。
-5. **卡片与控制**：发送月历卡 / 日报卡、发送文字便签、验证 `ABORT` 取消传输和 `CLEAR` 清屏。
-6. **休眠回环**：发完图点「断开」→ 2 分钟后蓝牙广播消失、回到超深睡 → 再次桌面碰一碰可稳定循环拉起并连接。
+   - 用手机背面 NFC 轻触墨水屏 1 秒 → **手机自动拉起 FreeInk App（无弹窗选择）**，并在启动缓冲后自动搜到并连上该墨水屏、`INFO` 正确返回尺寸。
+4. **相册传图与方向验证**：选带黑/白/红的人像照片调节阈值、红色阈值和抖动 → 预览与发送进度 0→100% → 等待约 20 秒收到 `0xE2` → 屏幕显示与手机预览一致，肤色不再误判为红色（2.13" 无镜像、无裁切错位）。
+5. **卡片与控制**：发送在线月历卡 / 日报卡（农历、黄历宜忌、中文天气）、文字便签、状态牌图片（上班了/下班了/去拉屎了，4.2" 与 2.1" 可选）、发送测试卡，验证发送进度条、`ABORT` 取消传输和 `CLEAR` 清屏。
+6. **休眠回环**：发完图点「断开」或切到后台约 3 秒后蓝牙连接断开，固件立即停止广播并回到超深睡 → 再次桌面碰一碰可稳定循环拉起并连接。

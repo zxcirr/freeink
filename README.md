@@ -1,8 +1,8 @@
 # FreeInk
 
-ZKTEC 电子价签（OM6626 主控）的自制固件和 Python 蓝牙发图脚本。
+ZKTEC 电子价签（OM6626 主控）的自制固件、Android App 和 Python 蓝牙发图脚本。
 
-平时关蓝牙深度休眠，手机 NFC 贴一下唤醒并开 2 分钟蓝牙传图（连上时不断，断开后再给 2 分钟，超时自动睡回去）。同一份固件刷到多块板子上会自动按出厂 MAC 分出独立地址和名字（如 `ZKC42V-7E4C`），独立上电一次还会把本板地址自动写进 NFC 标签，方便手机一碰拉起 App 直连。
+固件采用 NFC 优先的低功耗模式：平时处于超深睡（蓝牙关闭），手机 NFC 贴近后经过 **5 秒正式启动缓冲**再开始 BLE 广播；连接断开后立即回到超深睡，不再继续广播。同一份固件刷到多块板子上会自动按出厂 MAC 分出独立地址和名字（如 `ZKC42V-7E4C`）。
 
 ## 支持的板子
 
@@ -12,6 +12,41 @@ ZKTEC 电子价签（OM6626 主控）的自制固件和 Python 蓝牙发图脚�
 | ZKC42V (`ZKC42VM-NA`) | 4.2" | JD79668AA | 400×300 | 黑白红 |
 
 两块板引脚和协议一致，编译时用 `BOARD` 宏区分。
+
+## Android App
+
+`android/` 下是配套 Android 客户端（包名 `com.freeink.app`，minSdk 26 / targetSdk 35）：
+
+- **NFC 一碰启动**：NFC 标签写入本板真实 BLE 地址与名称，手机贴近即可拉起 App 并自动扫描连接；也支持手动扫描附近蓝牙列表后点击连接。
+- **图片与卡片**：相册三色量化（保护肤色，只把高饱和正红映射为红色）、日历卡、文字便签。
+- **在线日历与中文天气**：农历、黄历宜忌、节气与节假日优先在线获取，失败自动回退本地农历库；天气在线获取并显示中文。
+- **状态牌图片**：更多页内置「上班了」「下班了」「去拉屎了」三套 4.2"（400×300）与 2.1"（250×122）独立排版设计，可分别选择尺寸生成预览并发送。
+- **发送进度与省电**：发送显示进度条和取消按钮；App 退到后台约 3 秒自动断开，前台连接后 2 分钟无操作也会自动断开蓝牙，让墨水屏尽快休眠。
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/app-home.png" width="250" alt="设备页"><br><sub>设备页：NFC 唤醒、蓝牙扫描与连接</sub></td>
+    <td align="center"><img src="docs/images/app-calendar.png" width="250" alt="日历卡"><br><sub>日历：在线农历/黄历与中文天气</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/images/app-more-status-42.png" width="250" alt="更多 · 4.2 状态牌"><br><sub>更多：状态牌图片（4.2" 400×300）</sub></td>
+    <td align="center"><img src="docs/images/app-more-status-21.png" width="250" alt="更多 · 2.1 状态牌"><br><sub>更多：状态牌图片（2.1" 250×122）</sub></td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/images/hardware-poop.jpg" width="480" alt="4.2 寸墨水屏实拍：去拉屎了">
+  <br><sub>4.2" 墨水屏实拍效果</sub>
+</p>
+
+构建调试 APK：
+
+```bash
+cd android
+./gradlew assembleDebug
+```
+
+产物位于 `android/app/build/outputs/apk/debug/app-debug.apk`。
 
 ## 怎么用
 
@@ -33,7 +68,9 @@ make BOARD=ZKC21V -j4
 make BOARD=ZKC42V -j4
 ```
 
-生成的 bin 在 `firmware/build/` 下。如果要用外部 SDK，传 `SDK_ROOT=/path/to/OM6626-sdk`。
+固件上电、NFC 唤醒和复位后默认保留 5 秒启动缓冲（`STARTUP_GRACE_MS=5000`），再初始化 BLE 和低功耗流程。需要调整时传入 `STARTUP_GRACE_MS=毫秒数`。
+
+生成的 bin 在 `firmware/build/` 下。如果要用外部 SDK，传 `SDK_ROOT=/path/to/OM6626-SDK`。
 
 ### 3. 备份并烧录（首次需要 J-Link）
 
@@ -42,11 +79,11 @@ make BOARD=ZKC42V -j4
 - Windows 直接跑 `tools/win/` 下的脚本：`backup_42v.bat` → `flash_42v.bat`（2.13 寸用 `21v`）
 - 手动 J-Link 命令见 [docs/HARDWARE.md](docs/HARDWARE.md)
 
-> 注意：固件只写 `0x404000`。**不要全片擦除**，也不要碰 `0x400000–0x403FFF`（引导和工厂校准区，擦了没法恢复）。烧完拔掉 SWD 给板子重新上电一次，固件会自动把本板唯一 BLE 地址写入 NFC 标签。
+> 注意：固件只写 `0x404000`。**不要全片擦除**，也不要碰 `0x400000–0x403FFF`（引导和工厂校准区，擦了没法恢复）。烧完拔掉 SWD 给板子重新上电。NFC 标签请用 App「更多 → 写入一碰启动 NFC 标签」写入当前板子的真实 BLE 地址和名称；固件默认关闭开机自动写 I²C NFC，避免占用 SWD 引脚。
 
 ### 4. 蓝牙发图
 
-上电或手机 NFC 贴一下唤醒后，2 分钟内都可以直接推图：
+上电或手机 NFC 贴一下唤醒后，在 30 秒广播窗口内可以直接推图；连接后保持连接，断开即回到超深睡，下次使用再 NFC 唤醒：
 
 ```bash
 # 发图（自动缩放裁剪，2.13 寸默认带方向补偿）
@@ -76,6 +113,7 @@ python host/zkc_epd.py --name ZKC42V --image today.png
 ## 目录和文档
 
 - `firmware/`：OM6626 固件、bootloader（WIP）和 J-Link 脚本
+- `android/`：Android 客户端（NFC 一碰启动、BLE 传图、三色预览、在线日历、状态牌图片）
 - `host/`：BLE 发图脚本 `zkc_epd.py`、日历生成器 `calendar_card.py`、NFC NDEF 辅助脚本 `nfc_ndef.py`
 - `tools/win/`：Windows 一键批处理脚本
 - `sdk/`：精简后的 OnMicro OM6626 SDK（见 [sdk/NOTICE](sdk/NOTICE)）

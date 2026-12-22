@@ -400,10 +400,15 @@ static void ble_event_cb(uint16_t evt_id, const omble_evt_t *evt)
         s_conn_idx = INVALID_CONN;
         reset_transfer();
         led_set_connected(0);
-        adv_start();
 #if NFC_WAKE_ENABLE
         evt_timer_del(&s_conn_idle_timer);
-        arm_adv_window();
+        /* NFC-first low-power mode: do not advertise again after a
+           disconnect. The main loop enters ultra-deep sleep right away;
+           the next connection starts with an NFC tap (GPIO2 wake). */
+        s_adv_active = 0;
+        led_set_pattern(LED_OFF);
+#else
+        adv_start();
 #endif
         break;
 

@@ -509,8 +509,7 @@ om_error_t drv_i2c_master_write(OM_I2C_Type                             *om_i2c,
         (!drv_i2c_get_tx_abrt(om_i2c))
     ){};
 
-	while(!((drv_i2c_get_timeout_rawstate(om_i2c) && (om_i2c->INTR_MASK == 2303)) || (drv_i2c_get_timeout_rawstate(om_i2c) == 0)));
-	om_i2c->INTR_MASK = 0;
+    om_i2c->INTR_MASK = 0;
     om_i2c->INTR_MASK |= I2C_INTR_TIME_OUT_MASK;
     NVIC_ClearPendingIRQ(resource->irq_num);
     NVIC_SetPriority(resource->irq_num, resource->irq_prio);
@@ -518,6 +517,9 @@ om_error_t drv_i2c_master_write(OM_I2C_Type                             *om_i2c,
 	if (om_i2c->RAW_INTR_STAT & I2C_INTR_TIME_OUT_MASK) {
 	    return OM_ERROR_TIMEOUT;
 	}
+    if (drv_i2c_get_tx_abrt(om_i2c)) {
+        return OM_ERROR_FAIL;
+    }
 
     return OM_ERROR_OK;
 }
@@ -779,8 +781,7 @@ om_error_t drv_i2c_master_read(OM_I2C_Type                              *om_i2c,
 
     OM_CRITICAL_END();
 
-	while(!((drv_i2c_get_timeout_rawstate(om_i2c) && (om_i2c->INTR_MASK == 2303)) || (drv_i2c_get_timeout_rawstate(om_i2c) == 0)));
-	om_i2c->INTR_MASK = 0;
+    om_i2c->INTR_MASK = 0;
     om_i2c->INTR_MASK |= I2C_INTR_TIME_OUT_MASK;
     NVIC_ClearPendingIRQ(resource->irq_num);
     NVIC_SetPriority(resource->irq_num, resource->irq_prio);
@@ -788,6 +789,9 @@ om_error_t drv_i2c_master_read(OM_I2C_Type                              *om_i2c,
 	if (om_i2c->RAW_INTR_STAT & I2C_INTR_TIME_OUT_MASK) {
 	    return OM_ERROR_TIMEOUT;
 	}
+    if (drv_i2c_get_tx_abrt(om_i2c)) {
+        return OM_ERROR_FAIL;
+    }
 
     return OM_ERROR_OK;
 }

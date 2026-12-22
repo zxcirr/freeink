@@ -10,6 +10,10 @@
 #include "ble_epd.h"
 #include "led.h"
 
+#ifndef STARTUP_GRACE_MS
+#define STARTUP_GRACE_MS 5000u
+#endif
+
 static void epd_power_idle(void)
 {
 #if !EPD_EN_ALWAYS_ON
@@ -58,6 +62,12 @@ int main(void)
     };
 
     drv_wdt_init(0);
+#if STARTUP_GRACE_MS
+    /* Formal post-power startup grace period. Keep the system in a stable
+       state for phone wake/connection and service access before BLE startup
+       and low-power entry begin. */
+    DRV_DELAY_MS(STARTUP_GRACE_MS);
+#endif
     board_init();
     led_init();
 #if NFC_WAKE_ENABLE
