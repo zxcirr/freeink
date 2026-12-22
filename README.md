@@ -20,7 +20,7 @@ ZKTEC 电子价签（OM6626 主控）的自制固件、Android App 和 Python �
 - **NFC 一碰启动**：NFC 标签写入本板真实 BLE 地址与名称，手机贴近即可拉起 App 并自动扫描连接；也支持手动扫描附近蓝牙列表后点击连接。
 - **图片与卡片**：相册三色量化（保护肤色，只把高饱和正红映射为红色）、日历卡、文字便签。
 - **在线日历与中文天气**：农历、黄历宜忌、节气与节假日优先在线获取，失败自动回退本地农历库；天气在线获取并显示中文。
-- **状态牌图片**：更多页内置「上班了」「下班了」「去拉屎了」三套 4.2"（400×300）与 2.1"（250×122）独立排版设计，以及图片状态牌「工作中」（4.2"）和「上厕所中」（2.1"），可分别选择尺寸生成预览并发送。
+- **状态牌图片**：更多页采用“小按钮流式布局 → 单个预览区 → 上传/取消按钮组”的布局，内置「上班了」「下班了」「去拉屎了」三套 4.2"（400×300）与 2.1"（250×122）独立排版设计，以及图片状态牌「工作中」（4.2"）、「上厕所中」（2.1"）、「吃饭中」（2.1"）；图片素材集中在 `StatusImageCatalog`，后续新增只需加入资源并追加一条目录项。
 - **发送进度与省电**：发送显示进度条和取消按钮；App 退到后台约 3 秒自动断开，前台连接后 2 分钟无操作也会自动断开蓝牙，让墨水屏尽快休眠。
 
 <table>
@@ -29,8 +29,8 @@ ZKTEC 电子价签（OM6626 主控）的自制固件、Android App 和 Python �
     <td align="center"><img src="docs/images/app-calendar.png" width="250" alt="日历卡"><br><sub>日历：在线农历/黄历与中文天气</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/images/app-more-status-42.png" width="250" alt="更多 · 4.2 状态牌"><br><sub>更多：状态牌图片（4.2" 400×300）</sub></td>
-    <td align="center"><img src="docs/images/app-more-status-21.png" width="250" alt="更多 · 2.1 状态牌"><br><sub>更多：状态牌图片（2.1" 250×122）</sub></td>
+    <td align="center"><img src="docs/images/app-more-status-42.png" width="250" alt="更多 · 4.2 状态牌"><br><sub>更多：工作中 4.2" 预览与上传/取消</sub></td>
+    <td align="center"><img src="docs/images/app-more-status-21.png" width="250" alt="更多 · 2.1 状态牌"><br><sub>更多：吃饭中 2.1" 预览与上传/取消</sub></td>
   </tr>
 </table>
 

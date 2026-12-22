@@ -83,6 +83,7 @@ import com.freeink.app.cards.CalendarCardRenderer
 import com.freeink.app.cards.CalendarOnlineClient
 import com.freeink.app.cards.StatusCardKind
 import com.freeink.app.cards.StatusCardRenderer
+import com.freeink.app.cards.StatusImageCard
 import com.freeink.app.cards.TextCardRenderer
 import com.freeink.app.cards.TextCardTemplate
 import com.freeink.app.cards.WeatherClient
@@ -92,8 +93,11 @@ import com.freeink.app.image.BwrQuantizer
 import com.freeink.app.image.TestCardGenerator
 import com.freeink.app.nfc.NfcManager
 import com.freeink.app.nfc.NfcTagContract
+import com.freeink.app.ui.MoreScreen
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -131,15 +135,6 @@ enum class BoardType(
     ZKC42V("ZKC42V 4.2\"", "ZKC42V", 400, 300, 400, 300),
 }
 
-enum class StatusImagePreset(
-    val title: String,
-    val board: BoardType,
-    val resourceId: Int,
-) {
-    WORKING("工作中", BoardType.ZKC42V, R.drawable.status_working_42),
-    TOILET("上厕所中", BoardType.ZKC21V, R.drawable.status_toilet_21),
-}
-
 data class UiState(
     val screen: AppScreen = AppScreen.HOME,
     val board: BoardType = BoardType.ZKC42V,
@@ -170,7 +165,9 @@ data class UiState(
     val statusBitmap: Bitmap? = null,
     val statusBoard: BoardType? = null,
     val statusBitmapBoard: BoardType? = null,
+    val statusLabel: String? = null,
     val uploadSource: String? = null,
+    val uploadActive: Boolean = false,
 )
 
 class FreeInkViewModel(application: Application) : AndroidViewModel(application) {
@@ -550,11 +547,25 @@ class FreeInkViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun abort() {
+        val wasActive = _state.value.uploadActive
         uploadJob?.cancel()
-        uploadJob = viewModelScope.launch {
+        uploadJob = null
+        _state.update {
+            it.copy(
+                uploadActive = false,
+                uploadRefreshing = false,
+                uploadSent = 0,
+                uploadTotal = 0,
+                uploadSource = null,
+                status = "已取消传输",
+            )
+        }
+        if (!wasActive) return
+        viewModelScope.launch {
             runCatching { ble.abort() }
-                .onSuccess { _state.update { it.copy(status = "已取消传输") } }
-                .onFailure { error -> _state.update { it.copy(status = error.message ?: "取消失败") } }
+                .onFailure { error ->
+                    _state.update { it.copy(status = error.message ?: "取消失败") }
+                }
         }
     }
 
@@ -613,6 +624,7 @@ class FreeInkViewModel(application: Application) : AndroidViewModel(application)
                 statusBoard = board,
                 statusBitmap = null,
                 statusBitmapBoard = null,
+                statusLabel = null,
                 status = "状态牌尺寸已切换为 ${board.label}",
             )
         }
@@ -629,47 +641,66 @@ class FreeInkViewModel(application: Application) : AndroidViewModel(application)
                 it.copy(
                     statusBitmap = bitmap,
                     statusBitmapBoard = board,
+                    statusLabel = kind.title,
                     status = "已生成「${kind.title}」状态图（${board.label}）",
                 )
             }
         }
     }
 
-    fun generateStatusImage(preset: StatusImagePreset) {
+    fun generateStatusImage(card: StatusImageCard) {
         viewModelScope.launch {
             val bitmap = withContext(Dispatchers.Default) {
                 BitmapFactory.decodeResource(
                     getApplication<Application>().resources,
-                    preset.resourceId,
+                    card.resourceId,
                     BitmapFactory.Options().apply { inScaled = false },
                 )
             }
             if (bitmap == null) {
-                _state.update { it.copy(status = "无法读取「${preset.title}」图片") }
+                _state.update { it.copy(status = "无法读取「${card.title}」图片") }
                 return@launch
             }
             _state.update {
                 it.copy(
-                    statusBoard = preset.board,
+                    statusBoard = card.board,
                     statusBitmap = bitmap,
-                    statusBitmapBoard = preset.board,
-                    status = "已选择「${preset.title}」图片状态牌（${preset.board.label}）",
+                    statusBitmapBoard = card.board,
+                    statusLabel = card.title,
+                    status = "已选择「${card.title}」图片状态牌（${card.board.label}）",
                 )
             }
         }
     }
 
-    fun sendStatusCard() {
+    fun previewTestCard() {
+        val current = _state.value
+        val board = current.statusBoard ?: current.board
+        viewModelScope.launch {
+            val bitmap = withContext(Dispatchers.Default) {
+                TestCardGenerator.create(
+                    board.visibleWidth,
+                    board.visibleHeight,
+                    board.advertisedName,
+                )
+            }
+            _state.update {
+                it.copy(
+                    statusBoard = board,
+                    statusBitmap = bitmap,
+                    statusBitmapBoard = board,
+                    statusLabel = "测试卡",
+                    status = "已生成测试卡预览（${board.label}）",
+                )
+            }
+        }
+    }
+
+    fun sendStatusPreview() {
         val current = _state.value
         val bitmap = current.statusBitmap ?: return
         val board = current.statusBitmapBoard ?: current.statusBoard ?: current.board
-        sendBitmap(bitmap, board, sourceTag = "status")
-    }
-
-    fun sendTestCard() {
-        val board = _state.value.board
-        val bitmap = TestCardGenerator.create(board.visibleWidth, board.visibleHeight, board.advertisedName)
-        sendBitmap(bitmap, board, sourceTag = "test")
+        sendBitmap(bitmap, board, sourceTag = "more")
     }
 
     fun sendImage() {
@@ -691,10 +722,19 @@ class FreeInkViewModel(application: Application) : AndroidViewModel(application)
         sourceTag: String? = null,
     ) {
         val current = _state.value
-        _state.update { it.copy(uploadSource = sourceTag) }
         uploadJob?.cancel()
+        _state.update {
+            it.copy(
+                uploadSource = sourceTag,
+                uploadActive = true,
+                uploadSent = 0,
+                uploadTotal = 0,
+                uploadRefreshing = false,
+                status = "正在准备上传",
+            )
+        }
         uploadJob = viewModelScope.launch(Dispatchers.Default) {
-            runCatching {
+            try {
                 val autoRotate = board == BoardType.ZKC21V &&
                     current.rotate == 0 &&
                     !current.manualRotation &&
@@ -733,10 +773,36 @@ class FreeInkViewModel(application: Application) : AndroidViewModel(application)
                         )
                     }
                 }
-            }.onSuccess {
-                _state.update { it.copy(status = "已发送到墨水屏") }
-            }.onFailure { error ->
-                _state.update { it.copy(status = error.message ?: "发送失败") }
+                withContext(Dispatchers.Main) {
+                    _state.update {
+                        it.copy(
+                            uploadActive = false,
+                            uploadRefreshing = false,
+                            status = "已发送到墨水屏",
+                        )
+                    }
+                }
+            } catch (exc: CancellationException) {
+                withContext(NonCancellable + Dispatchers.Main) {
+                    _state.update {
+                        it.copy(
+                            uploadActive = false,
+                            uploadRefreshing = false,
+                            status = "已取消传输",
+                        )
+                    }
+                }
+                throw exc
+            } catch (exc: Exception) {
+                withContext(NonCancellable + Dispatchers.Main) {
+                    _state.update {
+                        it.copy(
+                            uploadActive = false,
+                            uploadRefreshing = false,
+                            status = exc.message ?: "发送失败",
+                        )
+                    }
+                }
             }
         }
     }
@@ -1118,111 +1184,6 @@ private fun HomeScreen(state: UiState, viewModel: FreeInkViewModel, activity: Ac
 }
 
 @Composable
-private fun MoreScreen(
-    state: UiState,
-    viewModel: FreeInkViewModel,
-    activity: Activity,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text("更多功能", style = MaterialTheme.typography.headlineSmall)
-        Text(
-            "${state.board.label} · ${state.board.width}×${state.board.height}",
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text("状态牌图片", style = MaterialTheme.typography.titleMedium)
-                val selectedStatusBoard = state.statusBoard ?: state.board
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BoardType.entries.forEach { board ->
-                        FilterChip(
-                            selected = selectedStatusBoard == board,
-                            onClick = { viewModel.selectStatusBoard(board) },
-                            label = { Text(board.label) },
-                        )
-                    }
-                }
-                Text(
-                    "当前尺寸：${selectedStatusBoard.label} · ${selectedStatusBoard.visibleWidth}×${selectedStatusBoard.visibleHeight}（4.2\" 与 2.1\" 可分别选择）",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                StatusCardKind.entries.forEach { kind ->
-                    OutlinedButton(
-                        onClick = { viewModel.generateStatusCard(kind) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("生成「${kind.title}」")
-                    }
-                }
-                Text("图片状态牌", style = MaterialTheme.typography.titleSmall)
-                StatusImagePreset.entries.forEach { preset ->
-                    OutlinedButton(
-                        onClick = { viewModel.generateStatusImage(preset) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("${preset.title}（${preset.board.label}）")
-                    }
-                }
-                state.statusBitmap?.let {
-                    BitmapPreview(it)
-                    Button(
-                        onClick = { viewModel.sendStatusCard() },
-                        enabled = state.ble.phase == BlePhase.CONNECTED,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("发送状态图到墨水屏")
-                    }
-                    if (state.ble.phase != BlePhase.CONNECTED) {
-                        Text(
-                            "连接墨水屏后可发送，当前可先预览图片。",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
-                UploadStatus(state, viewModel, source = "status")
-            }
-        }
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text("NFC 与测试", style = MaterialTheme.typography.titleMedium)
-                OutlinedButton(
-                    onClick = { viewModel.startNfcWrite(activity) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("写入一碰启动 NFC 标签")
-                }
-                OutlinedButton(
-                    onClick = { viewModel.sendTestCard() },
-                    enabled = state.ble.phase == BlePhase.CONNECTED,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("发送测试卡")
-                }
-                UploadStatus(state, viewModel, source = "test")
-                if (state.ble.phase != BlePhase.CONNECTED) {
-                    Text(
-                        "未连接时写 NFC 会使用预设地址；连接后自动使用当前设备真实地址和名称。",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun ImageScreen(state: UiState, viewModel: FreeInkViewModel) {
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
@@ -1414,21 +1375,24 @@ private fun TextScreen(state: UiState, viewModel: FreeInkViewModel) {
 private fun UploadStatus(
     state: UiState,
     viewModel: FreeInkViewModel,
-    source: String? = null,
 ) {
-    if (state.uploadTotal <= 0)
+    if (!state.uploadActive)
         return
-    if (source != null && state.uploadSource != source)
-        return
-    LinearProgressIndicator(
-        progress = { state.uploadSent.toFloat() / state.uploadTotal.coerceAtLeast(1) },
-        modifier = Modifier.fillMaxWidth(),
-    )
+    if (state.uploadTotal > 0) {
+        LinearProgressIndicator(
+            progress = {
+                state.uploadSent.toFloat() / state.uploadTotal.coerceAtLeast(1)
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+    } else {
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+    }
     Text(
-        if (state.uploadRefreshing) {
-            "墨水屏刷新中，约 15–30 秒…"
-        } else {
-            "${state.uploadSent}/${state.uploadTotal}"
+        when {
+            state.uploadRefreshing -> "墨水屏刷新中，约 15–30 秒…"
+            state.uploadTotal > 0 -> "${state.uploadSent}/${state.uploadTotal}"
+            else -> "准备上传…"
         },
     )
     OutlinedButton(onClick = { viewModel.abort() }) {
