@@ -32,7 +32,11 @@ Status:
 0x03 CRC
 0x04 SIZE
 0x05 STATE
+0x06 FLASH (firmware update)
 ```
+
+Firmware v0.2.0 also supports the Bootloader update commands `0x10–0x15`.
+See [OTA.md](OTA.md) for the firmware transfer protocol and release manifest.
 
 ## Commands
 

@@ -5,27 +5,18 @@
 #   make BOARD=ZKC42V -j4
 #   make BOARD=ZKC21V -j4
 #
-# The generated binary is linked at 0x404000, the same first-stage slot used
-# by the stock/InkTag recovery. Keep a full 1 MiB J-Link backup before flashing.
+# The App and recovery Bootloader share the SDK build configuration.
+# firmware/tools/release.py constructs the install image and release manifest.
 ############################################################################################
 
 BOARD ?= ZKC42V
+IMAGE ?= app
+FIRMWARE_DIR ?= $(abspath ..)
 
-# SLOT: empty = legacy single-image at 0x404000;
-#       A = 0x414000 (192K), B = 0x444000 (192K) for the FreeInk A/B layout
-SLOT ?=
-ifeq ($(SLOT),A)
-SLOT_ORIGIN = 0x00414000
-SLOT_LENGTH = 192K
-else ifeq ($(SLOT),B)
-SLOT_ORIGIN = 0x00444000
-SLOT_LENGTH = 192K
-endif
-
-PROJECT = freeink_$(BOARD)$(if $(SLOT),_slot$(SLOT))
+PROJECT = freeink_$(BOARD)_$(IMAGE)
 
 # Keep the linked ELF/bin/hex/map in a dedicated directory.
-BUILD_DIR = ../build
+BUILD_DIR = $(FIRMWARE_DIR)/build
 
 # Path to the OnMicro OM6626 SDK. Override if it lives elsewhere:
 #   make BOARD=ZKC21V SDK_ROOT=/path/to/OM6626-sdk
@@ -36,9 +27,9 @@ SDK_ROOT ?= ../../sdk
 # $(ROOT_DIR)$(PRJ_REL)/src/*.c resolves, and reference sources through it.
 PRJ_LINK  = $(SDK_ROOT)/projects/freeink
 PRJ_REL   = projects/freeink/src
-$(shell mkdir -p $(SDK_ROOT)/projects && ln -sfn $(abspath ../) $(PRJ_LINK))
+$(shell mkdir -p $(SDK_ROOT)/projects && ln -sfn $(FIRMWARE_DIR) $(PRJ_LINK))
 $(shell mkdir -p $(BUILD_DIR))
-TARGET = $(BUILD_DIR)/freeink_$(BOARD)$(if $(SLOT),_slot$(SLOT))
+TARGET = $(BUILD_DIR)/$(PROJECT)
 
 ROOT_DIR = $(SDK_ROOT)/
 CUR_ROMLIB_DIR = $(ROOT_DIR)hal/device/om6626/rom_lib/current/
@@ -47,10 +38,12 @@ ifeq ($(BOARD),ZKC21V)
 BOARD_DEFINE = BOARD_ZKC21V
 EPD_SRC = $(ROOT_DIR)$(PRJ_REL)/epd_ssd1680.c
 LED_SRC = $(ROOT_DIR)$(PRJ_REL)/led.c
-else
+else ifeq ($(BOARD),ZKC42V)
 BOARD_DEFINE = BOARD_ZKC42V
 EPD_SRC = $(ROOT_DIR)$(PRJ_REL)/epd_jd79668.c
 LED_SRC =
+else
+$(error Unsupported BOARD "$(BOARD)")
 endif
 
 DEFINES = CONFIG_OM6626A=1 CONFIG_LIB_PRESET_BLE_1PERIPHERAL CONFIG_AUTOCONF_PRESET _start=main $(BOARD_DEFINE)=1
@@ -58,6 +51,16 @@ DEFINES = CONFIG_OM6626A=1 CONFIG_LIB_PRESET_BLE_1PERIPHERAL CONFIG_AUTOCONF_PRE
 PM ?= 1
 NFC_WAKE ?= 1
 STARTUP_GRACE_MS ?= 5000
+
+ifeq ($(IMAGE),boot)
+APP_SOURCES = $(ROOT_DIR)projects/freeink/boot/src/boot.c
+else ifeq ($(IMAGE),app)
+APP_SOURCES = \
+    $(ROOT_DIR)$(PRJ_REL)/main.c \
+    $(ROOT_DIR)$(PRJ_REL)/board.c \
+    $(ROOT_DIR)$(PRJ_REL)/ble_epd.c \
+    $(ROOT_DIR)$(PRJ_REL)/nfc_ndef.c \
+    $(EPD_SRC)
 
 ifeq ($(PM),1)
 DEFINES += PM_SLEEP_ENABLE
@@ -69,6 +72,9 @@ DEFINES += BLE_ACTIVE_WINDOW_MS=$(BLE_WINDOW_MS)u
 endif
 ifeq ($(EPDDBG),1)
 DEFINES += EPD_DEBUG
+endif
+else
+$(error Unsupported IMAGE "$(IMAGE)")
 endif
 
 CONFIG_OPTIMIZATION_LEVEL = 4
@@ -123,12 +129,9 @@ SOURCES = \
     $(ROOT_DIR)hal/device/om6626/GCC/system_asm.S \
     $(ROOT_DIR)hal/device/om6626/GCC/startup.S \
     $(ROOT_DIR)hal/device/om6626/system.c \
-    $(ROOT_DIR)$(PRJ_REL)/main.c \
-    $(ROOT_DIR)$(PRJ_REL)/board.c \
+    $(ROOT_DIR)$(PRJ_REL)/fw_update.c \
     $(LED_SRC) \
-    $(ROOT_DIR)$(PRJ_REL)/ble_epd.c \
-    $(ROOT_DIR)$(PRJ_REL)/nfc_ndef.c \
-    $(EPD_SRC)
+    $(APP_SOURCES)
 
 INCLUDES = \
     $(ROOT_DIR)bsp/include \
@@ -153,13 +156,12 @@ INCLUDES = \
     $(ROOT_DIR)$(PRJ_REL)
 
 LDSCRIPT_BASE = $(ROOT_DIR)hal/device/om6626/rom_lib/current/GCC/linker_flash.ld
-ifneq ($(SLOT),)
-LDSCRIPT = $(BUILD_DIR)/linker_slot$(SLOT).ld
-$(shell sed -e 's/ORIGIN = 0x00404000, LENGTH = 1012K/ORIGIN = $(SLOT_ORIGIN), LENGTH = $(SLOT_LENGTH)/' $(LDSCRIPT_BASE) > $(LDSCRIPT))
-LDDIR  = $(CUR_ROMLIB_DIR)GCC
-else
-LDSCRIPT = $(LDSCRIPT_BASE)
+LDSCRIPT = $(BUILD_DIR)/linker_$(PROJECT).ld
+LINKER_GENERATED := $(shell python3 "$(FIRMWARE_DIR)/tools/release.py" linker $(IMAGE) "$(LDSCRIPT_BASE)" "$(LDSCRIPT)" && printf ok)
+ifneq ($(LINKER_GENERATED),ok)
+$(error Could not generate the $(IMAGE) linker script)
 endif
+LDDIR = $(CUR_ROMLIB_DIR)GCC
 LDEXTFILE = $(ROOT_DIR)hal/device/om6626/rom_lib/current/GCC/linker_ble_1peripheral.mk
 
 include $(ROOT_DIR)tools/build/rules_prj.mk

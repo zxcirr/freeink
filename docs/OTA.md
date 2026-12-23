@@ -1,226 +1,124 @@
-# OTA 设计：A/B 双槽与可信启动
+# Boot + App 蓝牙固件更新
 
-目标：不用 J-Link 就能更新固件，并且把"刷坏"的后果限制在 boot 层——只要坏的不是 boot 本身，
-设备都能自己站起来。
+从固件 v0.2.0 开始，设备使用独立的 Bootloader 和一个 App 镜像。正常启动时 Boot 校验 App 后直接跳转。Android 请求升级时，App 持久化升级标记并重启到 Boot，后续 BLE 传输和 Flash 擦写均由 Boot 处理。
 
-回答两个前置问题，然后给出完整方案：
+## Flash 布局
 
-- **flash 和 CPU 够不够做 A/B？** 够，不需要退到单 boot + 单 app。账目见第 1 节。
-- **app 出错怎么办？** 两道防线：trial/confirm 回退（app 起不来就回上一个好固件，设备照常工作）；
-  boot 兜底 rescue 模式（两槽全坏时 boot 常开蓝牙 DFU，等重新灌入）。
+| 地址（含首尾） | 用途 | 大小 |
+|---|---|---:|
+| `0x400000–0x403FFF` | 原厂启动及工厂校准 | 16 KiB |
+| `0x404000–0x433FFF` | FreeInk Bootloader | 192 KiB |
+| `0x434000–0x475FFF` | App 镜像 | 264 KiB |
+| `0x476000–0x476FFF` | App 描述记录 | 4 KiB |
+| `0x477000–0x477FFF` | 请求进入 Boot 的标记 | 4 KiB |
+| `0x478000–0x4EFFFF` | 保留，包括 `0x480000` 的 MBR 主备扇区 | 保留 |
+| `0x4F0000–0x4F1FFF` | FreeInk 现有 NVDS | 8 KiB |
+| `0x4F2000–0x4FFFFF` | 保留及原厂配置 | 保留 |
 
-## 1. 资源盘点
+固件安装包从 `0x404000` 开始，全长 475,136 字节。覆盖原厂 recovery 和原厂 App 的已知镜像范围，因此首次安装前需保存每块设备自己的完整可读 Flash 备份。OTA 镜像从 `0x434000` 开始，最长 270,336 字节。OTA 擦写仅发生在 App 和两个状态扇区，Flash 驱动使用相对于 `0x400000` 的偏移。
 
-### 1.1 flash：1 MiB，A/B 绰绰有余
+## Android 下载接口
 
-总容量 1 MiB（0x400000–0x4FFFFF）。旁证：SDK 的 MBR 组件把配置区按 `capacity − 4×4 KB` 贴着
-flash 顶部排布，而出厂 NVDS/BKUP/CONF 实测位于 0x4FD000–0x4FFFFF——顶部就是 0x500000。
-精确值可用 `drv_sfs_capacity()` 运行时读一次，列入 M0 验证项。
-
-拟定分区表（在 boot v0 布局上加一个元数据页，其余不动）：
-
-| 地址 | 内容 | 大小 | 边界 |
-|---|---|---|---|
-| 0x400000–0x403FFF | OEM protected boot / CPFT / 工厂校准 | 16 KB | 不碰。SDK flash 驱动对内部 flash 第 4 扇区（0x403000 起）有硬保护，与这条边界吻合 |
-| 0x404000–0x413FFF | FreeInk boot v1 | 64 KB | boot 现有 bin 45,856 B，加 DFU 胶水后仍在预算内（见 5.3） |
-| 0x414000–0x443FFF | app slot A | 192 KB | 当前 app 151,832 B，余 40 KB |
-| 0x444000–0x473FFF | app slot B | 192 KB | 同上 |
-| 0x474000–0x47FFFF | 槽扩展余量 | 48 KB | slot 最长可扩到 240 KB，仍不碰 0x480000 |
-| 0x480000–0x481FFF | 出厂保留区 | 8 KB | 不碰 |
-| 0x482000–0x4EFFFF | 自由区 | ~276 KB | 留给图片存储、日志等 |
-| 0x4F0000–0x4F1FFF | NVDS（当前固件在用） | 8 KB | 不动 |
-| 0x4F2000–0x4F2FFF | OTA 元数据页 | 4 KB | 本设计新增 |
-| 0x4F3000–0x4F8FFF | 留白 | 24 KB | — |
-| 0x4F9000–0x4FFFFF | 出厂 NVDS / BKUP / CONF | 28 KB | 不碰 |
-
-### 1.2 单槽 + staging 为什么不需要
-
-| | A/B 双槽 | 单槽 + staging（写暂存区，重启时搬移） |
-|---|---|---|
-| flash 占用 | 2 × app 槽 | app 槽 + 暂存区（省约 192 KB） |
-| 断电安全性 | 任意时刻断电都不破坏现有固件（写入只发生在非运行槽） | 搬移阶段需要额外保护算法（扇区轮换，类似 MCUboot swap） |
-| 回滚成本 | 零（boot 换个跳转目标） | 需要把搬移过程做成可恢复事务 |
-| boot 复杂度 | 校验 + 跳转 | 校验 + 搬移状态机 |
-| 本项目成立条件 | app ≤ 240 KB（还可扩） | app 槽省出的空间放图片存储更划算时才值得 |
-
-本项目 app 152 KB、槽 192 KB、自由区还有 ~276 KB——A/B 方案的"缺点"（占两份空间）在这里
-不构成代价，而它的全部优点（简单、断电安全、即时回滚）都是我们要的。**决策：A/B。**
-单槽 + staging 保留为"app 长过 240 KB"时的备选路线。
-
-### 1.3 CPU / RAM
-
-- BLE 协议栈在 ROM 库里（这也是 app bin 只有 ~150 KB 的原因）。boot 或 app 加 DFU，成本只是
-  我们自己的胶水代码（GATT 处理 + CRC + flash 驱动调用），不是整栈。
-- OTA 写入走 `drv_sf_write`/`drv_sf_erase`（4 KB 扇区）。SDK 初始化时默认开启
-  `drv_sf_auto_suspend_enable(true)`：擦写进行中会 suspend 扇区擦除、放行 XIP 取指，擦完 resume。
-  所以"app 一边跑一边往另一个槽写"不会卡死取指——这条要上台架确认（见 M2 验证项），
-  但机制在驱动层已经具备。
-- RAM 80 KB（链接脚本 `__RAM_SIZE = 0x13EA0`）。分块写入只需要 240 B 缓冲 + 协议状态，
-  与现有图片传输同量级，无压力。
-- PM 注意：将来启用 `PM=1` 后，DFU 期间同样要 `pm_sleep_prevent` 包住（PM 事故的直接推论，
-  见 BRINGUP.md 第 5 节）。默认构建不睡系统，无此问题。
-
-## 2. 启动决策（boot v1）
+最新版本清单位于仓库 `firmware/releases/latest.json`。
 
 ```text
-OEM protected boot (0x400000)
-        │
-FreeInk boot v1 (0x404000)
-        │ 读 OTA 元数据页
-        ├─ 有 trial 槽且 counter > 0 ？
-        │      └─ 校验（向量表 + CRC）→ 通过：跳该槽；app 自检后调用 dfu_confirm()
-        │                                  失败：counter-- 写回元数据，落入下一分支
-        ├─ confirmed 槽校验通过 → 跳转
-        ├─ confirmed 无效，另一槽校验通过 → 写元数据（confirmed = 该槽）→ 跳转
-        └─ 全部无效 → rescue 模式：BLE 常开 DFU，红灯慢闪，无限等待
+https://raw.githubusercontent.com/zxcirr/freeink/master/firmware/releases/latest.json
 ```
 
-### 2.1 trial / confirm（防砖核心）
+清单字段如下。
 
-一次合法的 OTA 永远不会消灭手上的好固件：
-
-1. 新镜像写入**非运行槽**，CRC 通过后在元数据里标 `trial`（counter = 3），保持旧槽 `confirmed`；
-2. 重启后 boot 优先试 trial 槽；
-3. 新 app 自检通过（BLE 服务起来 + EPD 初始化完成）即调用 `dfu_confirm()`，元数据把
-   `confirmed` 挪到新槽；
-4. 新 app 若每次都没能 confirm（崩了、死循环了），boot 每次启动 `counter--`，归零后自动回退
-   confirmed 旧槽。
-
-counter 递减由 boot 在跳转前写入元数据（必须落盘，否则复位计数器形同虚设）。
-host 也能通过 DFU_CONFIRM（opcode 0x15）手动确认——适用于"app 其实正常，只是自检没跑到"的场景。
-
-### 2.2 元数据页格式（0x4F2000）
-
-4 KB 页分两半（各 2 KB），轮流使用；同一时刻整页只有一份记录集是新鲜的：
-
-```text
-记录集 {
-  magic   u32  'FOIM'
-  seq     u32  单调递增
-  recA    { size u32, crc32 u32, flags u8(confirmed|trial), counter u8 }
-  recB    同构
-  crc32   u32  对 recA + recB
-}
-```
-
-更新流程：擦"另一半" → 写新集（seq+1）→ 回读校验。旧半页在擦除前始终完好，
-任意时刻断电都至少有一份可信记录。boot 读：两半都验，取 magic + CRC 通过且 seq 大者；
-两半都坏视为"无元数据"（首次使用或整页损坏），此时按 CRC 全凭槽内自校验走 rescue。
-
-槽内镜像本身保持现状（向量表在槽首，无头部）——boot 跳转逻辑不用改，VTOR 直指槽基址。
-size/CRC/版本全部记账在元数据页。
-
-### 2.3 boot v0 的现存 bug（M0 必修）
-
-`firmware/boot/src/boot.c` 里 `RAM_HIGH` 少写了一个零：`0x20001400`（5 KB），应为
-`0x20014000`（80 KB，与链接脚本 `__RAM_SIZE=0x13EA0` 一致）。slot A 镜像的初始 SP 是
-`0x20005180`——按现状判断会被当成非法向量表拒跳，然后 slot B 同理，最后直接掉进红灯呼救。
-也就是说 **A/B 链路当前根本跑不通**，这不是 OTA 的新问题，是 v0 遗留。修法：直接用链接脚本
-导出的符号，别再手写魔数。
-
-## 3. OTA 传输协议（app 运行时）
-
-复用现有 GATT 服务与 CMD 特征（NUS 风格，MTU 247），在 0x01–0x05 之后追加：
-
-| opcode | 命令 | 载荷 | 行为 |
-|---|---|---|---|
-| 0x10 | DFU_BEGIN | target u8（0=自动取非运行槽，1=A，2=B）、size u32、crc32 u32 | 预登记目标槽，回复 max_chunk |
-| 0x11 | DFU_DATA | offset u32 + ≤240 B | 惰性擦：offset 跨入新 4 KB 扇区时先擦后写；逐块回 ACK，节奏与图片传输一致 |
-| 0x12 | DFU_END | — | 对已写区间做 CRC32；通过 → 元数据记 trial → 回 ACK → 1 s 后自复位 |
-| 0x13 | DFU_ABORT | — | 放弃本次会话，目标槽保持脏（下次 BEGIN 重新擦） |
-| 0x14 | DFU_STATUS | — | 运行槽 / confirmed 槽 / trial 状态 / counter / 版本 |
-| 0x15 | DFU_CONFIRM | — | 立即 confirm 当前运行槽（app 自检走同一入口） |
-
-状态码沿用 0x00–0x05（OK / INVALID / BUSY / CRC / SIZE / STATE），协议规范补进
-[protocol.md](protocol.md)。
-
-设计要点：
-
-- **只在非运行槽写**。执行中的代码永远不写自己脚下的扇区——这是 A/B 方案"断电任意时刻安全"
-  的前提，一条纪律换掉一整类踩坑。
-- **BEGIN 不整槽擦**。192 KB = 48 扇区连擦约数秒，足以掐断连接事件。按 offset 惰性擦把成本
-  摊到整个传输里，每次几十毫秒，BLE 无感。
-- **中途断电无害**。半截镜像 CRC 过不了，boot 照常选 confirmed 旧槽；重试时 DFU_BEGIN 重新擦。
-- **速率账**。192 KB ≈ 819 块 × 240 B，按现有图片传输的节奏大约几分钟。第一版不做压缩、
-  不做差分；LZMA 全量（省 60–80% 传输时间）与差分升级列为 v2 选项。
-- **鉴权（开放问题）**。现有协议无任何鉴权，rescue 模式更是完全裸奔。价签场景风险低，但如果
-  要防"邻居顺手刷机"，可在 NVDS 存 4 字节配对码，DFU_BEGIN 校验。先不做，记入开放问题。
-
-## 4. rescue 模式（boot 常开蓝牙 DFU）
-
-触发条件只有一个：两槽全部不可信（首次空板、或两次更新都失败）。只要存在一条 confirmed 槽，
-永远轮不到它。
-
-- boot 自带 BLE 外设：boot 的 Makefile 本来就链接 `CONFIG_LIB_PRESET_BLE_1PERIPHERAL`，
-  栈在 ROM，加的是 GATT 胶水。只开 DFU 最小命令集（0x10/0x11/0x12/0x13）。
-- 广播名加后缀区分身份（如 `ZKC21V-BL`），host 一眼知道对面是 boot 不是 app；红灯慢闪。
-- 写入目标约定为 slot A，写完标 trial 复位。
-- boot 不做刷屏、不做业务 NVDS、不做 PM——rescue 是维护状态，越简单越不会自己坏。
-
-### 4.1 boot 体积账
-
-| | 大小 |
+| 字段 | 含义 |
 |---|---|
-| 预算 | 64 KB |
-| 现 bin（含 shell/trace） | 45,856 B |
-| 余量 | 19.7 KB |
-| 预计 DFU 胶水增量 | 10–20 KB |
+| `schemaVersion` | 清单格式，当前为 1 |
+| `version` / `versionCode` | 固件显示版本和数值版本 |
+| `bootProtocol` | Boot 协议版本，当前为 1 |
+| `appAddress` | App 链接地址，当前为 4407296 (`0x434000`) |
+| `boards.ZKC21V` / `boards.ZKC42V` | 对应板型的镜像信息 |
+| `boardId` | ZKC21V 为 21，ZKC42V 为 42 |
+| `url` | 相对于 `latest.json` 所在目录的 OTA 文件路径 |
+| `size` | OTA 文件字节数 |
+| `crc32` | IEEE/zlib CRC32，无符号 32 位整数 |
+| `sha256` | OTA 文件的 SHA-256 十六进制字符串 |
+| `installUrl` / `installSha256` | 首次 J-Link 安装包路径及摘要 |
 
-偏紧。缓解顺序：先把 boot 构建里的 shell/trace 裁掉（调试期便利，量产是负资产，可省数 KB）；
-仍不够则把 boot 区扩到 72 KB、slot A 缩到 184 KB（仍 > 151,832 B）。不动"砍 DFU"这条底线。
+Android 根据 `FW_INFO` 返回的 `boardId` 选择 `boards` 对应条目，比较 `versionCode`，下载 `url` 并检查大小、SHA-256 和 CRC32。BLE 升级使用 `url` 的 App 镜像，`installUrl` 用于首次 J-Link 安装。
 
-## 5. app 侧行为
+## BLE 升级协议 v1
 
-### 5.1 现在（蓝牙常开，即第一版）
-
-- 广播策略不变：常开。
-- 新增一处：自检通过（BLE 服务 up + EPD 初始化完成）后调用 `dfu_confirm()`。就这一行，
-  防砖语义全靠它收口。
-
-### 5.2 之后（NFC 唤醒 10 分钟窗口）
-
-广播策略做成状态机，OTA 逻辑不感知：
+沿用现有 [GATT 服务和 CMD 特征](protocol.md)。所有命令和响应使用小端字节序。
 
 ```text
-QUIET ──NFC IRQ──▶ ADVERTISING(10 min) ──超时──▶ QUIET
-                        │
-                     建立连接 / 传输中 → 窗口自动续期，连接不断
+CMD 写入     [opcode u8, seq u8, payload...]
+CMD Notify  [opcode | 0x80, seq u8, status u8, payload...]
 ```
 
-- QUIET 模式下广播关、CPU 深睡——依赖 PM 正解（刷屏与传输期间 `pm_sleep_prevent`），
-  也就是 PM 事故里已铺好方向的那条路。
-- 唤醒源：NFC 芯片的 field-detect 中断接 GPIO。**板上有没有 NFC 芯片还没勘察过**——M4 之前
-  先看主板：有无 NFC 天线走线、IC 丝印（ZKC 价签常见 NTAG/ST25DV I²C 系列）。有芯片接
-  IRQ 即可；没有则换按键或定时方案。
-- 10 分钟窗口时长、设备名等配置存 NVDS，host 可改。
+客户端先启用 CMD Notify，再逐条写入 CMD（Write With Response）并等待同 opcode、seq 的 Notify。固件块也通过 CMD 传输，从而获得每块实际写入 Flash 后的确认。
 
-### 5.3 DFU 期间的 LED
+| Opcode | 命令 | 可用模式 | 请求 Payload | 成功响应 Payload |
+|---|---|---|---|---|
+| `0x10` | FW_INFO | App / Boot | 空 | 14 字节状态，见下表 |
+| `0x11` | ENTER_BOOT | App | 空 | 空，约 1 秒后重启 |
+| `0x12` | DFU_BEGIN | Boot | `boardId u8, versionCode u32, size u32, crc32 u32` | `maxChunk u16` |
+| `0x13` | DFU_DATA | Boot | `offset u32, imageBytes...` | `nextOffset u32` |
+| `0x14` | DFU_END | Boot | 空 | 空，约 1 秒后重启 |
+| `0x15` | DFU_ABORT | Boot | 空 | `reboot u8`，1 表示返回可启动 App，0 表示留在 Boot |
 
-青灯快闪 = DFU 传输（复用现有"接收图片"灯语），成功/失败沿用绿灯 1 s / 红灯快闪。
-rescue 模式专属红灯慢闪，与 app 侧错误灯（快闪）区分开。
+### FW_INFO 响应 Payload
 
-## 6. 里程碑
+| 偏移 | 类型 | 内容 |
+|---:|---|---|
+| 0 | u8 | Boot 协议版本（1） |
+| 1 | u8 | 当前模式，0 = App，1 = Boot |
+| 2 | u8 | 板型 ID，21 / 42 |
+| 3 | u8 | Flags，bit0 有有效镜像，bit1 正在传输，bit2 镜像可启动 |
+| 4 | u32 | 已安装 App 的 versionCode，Boot 无有效镜像时为 0 |
+| 8 | u16 | 可发送的最大 DFU 数据字节数，App 模式为 0 |
+| 10 | u32 | App 镜像最大字节数（270336） |
 
-每步都有独立的验证标准，不过机器验证不算完成：
+### 状态码
 
-| | 内容 | 验证标准 |
-|---|---|---|
-| M0 | 修 boot.c RAM_HIGH typo；`drv_sfs_capacity()` 读数确认 flash 容量 | 实机：boot → slot A 链路跑通（当前就被此 bug 挡住）；再单独刷 slot B，确认选择逻辑两个方向都对 |
-| M1 | 元数据页读写 + boot v1 选择逻辑（trial/confirm/回退）；app 加 `dfu_confirm()` | 实机：OTA 模拟——B 槽故意烧坏镜像 → boot 回退 A；B 槽好镜像 3 次不 confirm → 回退；confirm 后重启直接进 B |
-| M2 | app 内 DFU 传输（写对侧槽） | 台架：192 KB 连续擦写期间 BLE 心跳不断连（验证 auto-suspend）；传输中途拔电 → 旧固件照常启动；坏包 CRC → 拒绝 commit |
-| M3 | boot rescue DFU | 实机：双槽清空 → boot 广播 `*-BL` → 从 host 灌入固件 → 恢复运行 |
-| M4 | NFC 勘察 + QUIET/10 min 窗口（可选，独立于 OTA） | 板上确认 NFC 芯片；PM 正解落地后，QUIET 空闲电流 < 1 mA（POWER 预期值） |
+| 值 | 含义 |
+|---|---|
+| `0x00` | OK |
+| `0x01` | INVALID（命令长度或板型错误） |
+| `0x02` | BUSY |
+| `0x03` | CRC（镜像完整性、板型标识或向量地址校验失败） |
+| `0x04` | SIZE（大小、对齐、分块或越界错误） |
+| `0x05` | STATE（模式、传输状态或 offset 错误） |
+| `0x06` | FLASH（擦写或回读校验失败） |
 
-M0–M1 是纯 boot/元数据工程，不碰 BLE 协议；M2 才引入传输。每步都可单独发布，
-中途任何一步停住，设备仍是"能用的电子价签"。
+`DFU_DATA` 的 offset 从 0 开始，offset 和数据长度都必须为 4 的倍数。maxChunk 由实际 ATT MTU 计算为 `min(236, floor((MTU - 9) / 4) * 4)`。MTU 247 时为 236，默认 MTU 23 时为 12。每条 DATA 响应均附带当前 nextOffset。一个已经完整写入且内容相同的分块可以重复发送，Boot 回应当前 nextOffset。
 
-## 7. 风险清单
+## 更新流程
 
-| 风险 | 影响 | 处置 |
-|---|---|---|
-| OEM SecureBoot/EFUSE 状态未知 | 若启用签名校验，boot 链路需要 OEM 认证 | 现状 2.1/4.2 均已实测放行自制镜像（从 0x404000 启动过），风险低；保持记录，M0 顺带复核 |
-| 擦写期间 XIP 取指 | BLE 断连、总线卡死 | 驱动 auto-suspend 机制已具备；M2 台架专门验证，不通过则在擦除间隙让步（每擦 1 扇区让出若干 ms） |
-| boot 太大塞不进 64 KB | rescue 模式装不下 | 裁 shell/trace → 扩 boot 区到 72 KB 的预案顺序见 4.1 |
-| 元数据页损坏 | 两半都坏 → 回到 rescue | 双半页 + seq 仲裁已把概率压到"同时坏两半"；真发生也就是走一次 rescue |
-| flash 寿命 | 每次 OTA 擦 48 扇区 + 元数据 1 页 | 每扇区 10 万次擦写，按一天一次 OTA 也够用几年；元数据双半页轮替再加一倍寿命 |
-| app 崩在 confirm 之前但 BLE 还活着 | 3 次启动后被回退 | DFU_STATUS 可查 counter；host 可 DFU_CONFIRM 手动救——语义明确，不是事故 |
+1. 正常连接设备并查询 `FW_INFO`。旧固件返回不支持的命令时，需要首次 J-Link 安装。
+2. 下载相应板型的 App 镜像并完成文件校验。
+3. App 模式发送 `ENTER_BOOT`，收到 OK 后等待断开，重新扫描并连接同一个 BLE 地址。Boot 的完整广播名为原设备名加 `-BL`（例如 `ZKC42V-7E4C-BL`）。
+4. 在 Boot 中启用 CMD Notify，查询 `FW_INFO`，确认模式、板型和版本协议。
+5. 发送 `DFU_BEGIN`，使用返回的 maxChunk 从 offset 0 开始分包发送 `DFU_DATA`，每次等待 Notify 中的 nextOffset。推荐 BEGIN/DATA 至少等待 10 秒，END 至少等待 30 秒。
+6. 全部数据传完后发送 `DFU_END`。Boot 回读完整镜像，验证 CRC32、板型、版本、链接地址和复位向量，写入有效描述记录并清除升级请求。
+7. 等待重启，使用相同 BLE 地址扫描 App 广播。App 保留原有 5 秒启动缓冲，客户端应给重连留出至少 30 秒。再次查询 `FW_INFO` 验证新版本。
+
+升级过程中应保持 BLE 连接，Android 暂停空闲自动断开。设备在 Boot 模式中持续广播，断开连接后可以重新连接并从 BEGIN、offset 0 重试。收到 END 的 OK 之前断开也可以先重连查状态。
+
+## 掉电及启动恢复
+
+- 开始写第一块 App 数据前，Boot 擦除描述记录，随后按 4 KiB 扇区惰性擦除 App 并逐块回读。
+- 描述记录最后写入有效 magic，只有完整镜像验证通过后才生成。掉电、镜像损坏或不完整时，Boot 保持 BLE 恢复模式。
+- 首次启动新镜像时写入 attempted 标记并启用 60 秒看门狗。App 成功开始 BLE 广播后写入 confirmed 标记并关闭看门狗。启动失败或确认前复位会返回 Boot。
+- 若取消升级时原 App 尚未被覆盖且可启动，`DFU_ABORT` 清除请求并重启原 App。App 已被部分覆盖时，Boot 保持升级模式，等待重新传输完整镜像。
+- 当前协议使用板型检查和 CRC32 保证传输完整性，客户端通过 HTTPS 和 SHA-256 校验发布文件。固件签名验签尚未实现。
+
+## 编译与发布
+
+在具有 ARM GNU Toolchain、GNU Make 和 Python 3.10+ 的环境中，从仓库根目录运行。
+
+```sh
+python3 firmware/tools/release.py release -j4
+```
+
+脚本分别编译两个板型的 Boot 与 App，验证复位向量、板型和版本，生成 `firmware/build/` 中的构建产物，以及 `firmware/releases/` 中的 Git 发布文件。版本号定义在 `firmware/src/fw_update.h`，更新 `FW_VERSION_NAME` 和 `FW_VERSION_CODE` 后重新执行脚本，将新镜像和 `latest.json` 放在同一个 Git 提交中发布。
+
+首次安装使用 `*_install.bin`，可通过 `tools/win/flash_21v.bat` / `flash_42v.bat` 完成。若要恢复原厂布局，使用首次安装前的完整可读 Flash 备份。
+
+当前实现已通过两款板型的编译、镜像校验验证。BLE Flash 擦写、看门狗恢复和首次 Boot→App 跳转仍需在实机上验证。

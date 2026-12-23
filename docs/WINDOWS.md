@@ -10,7 +10,8 @@
 ```text
 host\zkc_epd.py        上位机（发图/测试/清屏）
 host\examples\         图卡模板与成品（draw.io 卡片、日历示例）
-build\                 固件 bin（freeink_ZKC21V.bin / freeink_ZKC42V.bin）
+firmware\releases\     已发布的 Boot + App 安装包和 OTA App 镜像
+firmware\build\        本地编译产物
 firmware\jlink\        J-Link Commander 脚本
 tools\win\             一键 .bat（下表）
 backup\                出厂固件备份——重要，别删
@@ -40,10 +41,8 @@ uv pip install -r host\requirements.txt
 | `clear.bat 21` / `clear.bat 42` | 清屏，应整屏纯白 |
 | `daily.bat 21` / `daily.bat 42` | 生成当日卡片并上屏：21=竖排日报卡，42=整月日历（农历、干支、宜忌、节气、天气） |
 | `backup_21v.bat` / `backup_42v.bat` | 出厂备份 → `backup\`，新板第一次动手前必跑 |
-| `flash_21v.bat` / `flash_42v.bat` | 烧固件到 0x404000 |
-| `flash_21v_ab.bat` | 烧 boot v0 + slot A 双槽布局 |
-| `flash_21v_pmtest.bat` / `flash_42v_pmtest.bat` | 烧 PM 候选构建（台架验证用） |
-| `restore_21v.bat` / `restore_42v.bat` | 恢复出厂固件（`restore_42v` 需先做过 `backup_42v`） |
+| `flash_21v.bat` / `flash_42v.bat` | 烧录并校验对应板型的 Boot + App 安装包（首次安装前需完整备份） |
+| `restore_21v.bat` / `restore_42v.bat` | 从对应板子的完整备份恢复出厂固件 |
 | `probe_21v.bat` | 板子卡死时抓现场（PC/LR），分析见 [BRINGUP.md](BRINGUP.md) 第 5 节 |
 | `find_jlink.bat` | 找 J-Link：PATH → Program Files → 手输一次，路径记进 `jlink.cfg` |
 

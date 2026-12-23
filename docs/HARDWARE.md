@@ -67,55 +67,46 @@ NFC 引脚（ZKC42VM-NA / ZKC21V-N 实机出厂记录 `0x4A7100` 确认，芯片
 
 ## 3. Flash 布局
 
+历史出厂布局（安装新版 FreeInk 前）如下。
+
 | 地址 | 内容 | 操作边界 |
 |---|---|---|
 | 0x400000–0x403FFF | protected boot / CPFT / 工厂校准 | 不写不擦，且没有备份来源 |
-| 0x404000–0x429FFF | 第一级槽（155,648 B） | 自制固件的法定居住地 |
-| 0x42A000–0x478000 | 出厂 app | 从未被覆盖 |
+| 0x404000–0x429FFF | 原厂 recovery（155,648 B） | 旧版 FreeInk 所在位置 |
+| 0x42A000–0x477FFF | 出厂 app 镜像范围 | 新版首次安装前需完整备份 |
 | 0x480000–0x481FFF | runtime MBR / 保留区 | 不碰 |
 | 0x4F0000–0x4F1FFF | NVDS（当前固件在使用） | 备份里为空白 |
 | 0x4F9000–0x4FCFFF | 空白 | — |
 | 0x4FD000–0x4FFFFF | 出厂 NVDS / BKUP / CONF | 从未被覆盖 |
 
-两种布局形态：
+当前 FreeInk v0.2.0 使用一个 Bootloader 和一个 App。首次安装覆盖原厂 recovery 及 App 镜像范围。
 
-**单镜像**（默认 `make`）：app 直接链接在 0x404000，占满第一级槽。
+| 地址 | 内容 | 大小 |
+|---|---|---:|
+| `0x404000–0x433FFF` | Bootloader，负责 BLE OTA 和恢复 | 192 KiB |
+| `0x434000–0x475FFF` | App | 264 KiB |
+| `0x476000–0x476FFF` | App 描述记录 | 4 KiB |
+| `0x477000–0x477FFF` | 进入 Boot 请求标记 | 4 KiB |
 
-**boot v0 + 双槽**（`make SLOT=A` 或 `SLOT=B`）：
-
-```text
-0x404000  boot v0     64 KB
-0x414000  app slot A  192 KB
-0x444000  app slot B  192 KB
-```
-
-boot v0 依次检查 A、B 槽的向量表（栈指针、复位向量、非空白条目），跳进第一个像样的槽；
-两个槽都无效时，ZKC21V 红灯快闪，ZKC42V 等待复位。BLE DFU 与换槽记录留给 v1。
-
-使用 ARM GNU Toolchain 14.2.Rel1 和默认 PM/NFC 配置实测，两个槽分别编译的 App 大小与单镜像一致。
-
-| 板型 | App bin | 单镜像剩余（155,648 B） | 每个 A/B 槽剩余（196,608 B） |
-|---|---:|---:|---:|
-| ZKC21V | 152,992 B | 2,656 B | 43,616 B |
-| ZKC42V | 152,384 B | 3,264 B | 44,224 B |
-
-单镜像余量较小，OTA 适合采用双槽布局。Boot v0 的启动校验仍有缺陷，见 [OTA.md](OTA.md)。
+OTA 仅写 App 和两个状态扇区。原厂保留区域及 `0x4A7100` 附近的数据完整保留。
+正常启动校验 App 后直接跳转，镜像损坏或收到升级请求时进入 Boot 的 BLE 恢复模式。
+详细协议和下载清单见 [OTA.md](OTA.md)。
 
 ## 4. 构建
 
-工具链：xPack ARM GNU 12.3.1。Debian 仓库的 GCC 14 与 SDK 的 BLE ROM 库链接失败，不要用。
+工具链使用 ARM GNU Toolchain（已用官方 14.2.Rel1 编译），GNU Make 和 Python 3.10+。
 
 ```sh
-export PATH=/path/to/xpack-arm-none-eabi-gcc-12.3.1-1.2/bin:$PATH
-cd firmware/gcc
-make BOARD=ZKC21V -j4     # → firmware/build/freeink_ZKC21V.bin
-make BOARD=ZKC42V -j4     # → firmware/build/freeink_ZKC42V.bin
+python3 firmware/tools/release.py release -j4
 ```
+
+脚本构建两种板型的 Bootloader 和 App，生成合并安装包及 `firmware/releases/latest.json`。
+单独构建 App 可使用 `make -C firmware/gcc BOARD=ZKC42V -j4`。
+单独构建 Bootloader 可使用 `make -C firmware/boot/gcc BOARD=ZKC42V -j4`。
 
 | make 变量 | 作用 |
 |---|---|
 | `BOARD=ZKC21V / ZKC42V` | 选板（引脚、分辨率、LED 能力） |
-| `SLOT=A / B` | 链接到 0x414000 / 0x444000，产物名加 `_slotA`/`_slotB`，配合 boot v0 使用 |
 | `PM=1 / 0` | 启用/关闭主循环 PM 睡眠（默认 `1` 开启，刷屏前自动 `pm_sleep_prevent` 并重初始化 SPI1） |
 | `NFC_WAKE=1 / 0` | 启用/关闭 NFC（`GPIO2` 低电平）唤醒 + 定时 `ULTRA_DEEP_SLEEP`（默认 `1` 开启） |
 | `BLE_WINDOW_MS=…` | 上电/NFC 唤醒后的蓝牙广播窗口毫秒数（默认 `30000` 即 30 秒；断开连接后直接休眠） |
@@ -123,14 +114,10 @@ make BOARD=ZKC42V -j4     # → firmware/build/freeink_ZKC42V.bin
 | `EPDDBG=1` | DONE 通知多带 12 字节调试尾巴（等 BUSY 超时位图、耗时、BUSY 电平、SPI 错误计数） |
 | `SDK_ROOT=…` | 默认用仓库内 `sdk/`（BSD-3，出处见 `sdk/NOTICE`）；也可指向完整官方 SDK（OnMicro/OM6626_SDK） |
 
-bootloader 在 `firmware/boot/gcc` 中单独构建。默认板型为 ZKC21V。
-
-| 命令 | 产物（`firmware/boot/build/` 下） |
-|---|---|
-| `make BOARD=ZKC21V -j4` | `freeink_boot.bin` |
-| `make BOARD=ZKC42V -j4` | `freeink_boot_ZKC42V.bin`（无 LED 代码） |
-
-`flash_21v_ab.bat` 按 `firmware/build/freeink_boot.bin` 取文件，用前拷过去。
+构建产物统一位于 `firmware/build/`，命名为 `freeink_<板型>_boot.bin` 和
+`freeink_<板型>_app.bin`。两个板型分别编译各自的 LED 配置，ZKC42V 不包含 LED 代码。
+若已单独编译两个板型的 Boot 与 App，可用 `python3 firmware/tools/release.py release --package-only`
+生成安装包及清单。
 
 参考边界：EPD-nRF5（GPL-3.0）只作资料查阅，其代码不能进闭源固件。
 
@@ -142,8 +129,8 @@ bootloader 在 `firmware/boot/gcc` 中单独构建。默认板型为 ZKC21V。
 
 - 备份从 0x404000 开始，**不含** 0x400000–0x403FFF。protected boot / CPFT / 工厂校准没有已知的再获取手段，全片擦除一次它们就永久丢失——这是"永不全片擦除"存在的全部理由。
 - 2.1 的出厂备份做过核验：S-record 连续覆盖 0x404000–0x4FFFFF、无空洞、校验和全部正确；0x404000 处的 recovery 镜像与出厂 recovery.bin、0x42A000 处的 app 镜像与出厂 OTA application.bin 的 SHA256 逐一吻合。
-- 2.1 另有一份只含第一级槽的 `restore-appslot-0x404000.bin`（155,648 B），Windows 端 `backup\` 内留有副本，`restore_21v.bat` 用它。
-- 4.2 的恢复源是 `backup_42v.bat` 产出的 `zkc42v-app-0x404000.bin`。
+- 两种板型在迁移到新版 Boot + App 前均需保留完整备份。`restore_21v.bat` 使用 `zkc21v-app-0x404000.bin`，
+  `restore_42v.bat` 使用 `zkc42v-app-0x404000.bin`。旧的 `restore-appslot-0x404000.bin` 只含原厂 recovery。
 
 ## 6. 烧录
 
@@ -151,9 +138,7 @@ bootloader 在 `firmware/boot/gcc` 中单独构建。默认板型为 ZKC21V。
 
 | 脚本 | 写入内容 |
 |---|---|
-| `flash_21v.bat` / `flash_42v.bat` | 单镜像 → 0x404000 |
-| `flash_21v_ab.bat` | boot v0 → 0x404000，app → 0x414000（slot A） |
-| `flash_21v_pmtest.bat` / `flash_42v_pmtest.bat` | PM 候选构建 → 0x404000 |
+| `flash_21v.bat` / `flash_42v.bat` | 从 `firmware/releases/` 安装对应板型的 Boot + App 合并包 |
 
 手动 J-Link Commander（与脚本等价，多一步校验）：
 
@@ -163,22 +148,22 @@ si SWD
 speed 4000
 connect
 halt
-loadbin firmware/build/freeink_ZKC21V.bin, 0x404000
-verifybin firmware/build/freeink_ZKC21V.bin, 0x404000
+loadbin firmware/releases/freeink_ZKC21V_install.bin, 0x404000
+verifybin firmware/releases/freeink_ZKC21V_install.bin, 0x404000
 r
 g
 exit
 ```
 
-写入边界：只写第 3 节布局中标为"自制固件居住地"的地址。
-0x400000–0x403FFF、0x480000–0x481FFF、0x4F9000+ 一个字节都不写。
+首次安装写入范围为 `0x404000–0x477FFF`。Boot OTA 写入范围为 `0x434000–0x477FFF`，
+原厂启动校准区、MBR 和其他原厂保留区保持完整。
 erase 类命令先想清楚作用范围再敲——备份不含 0x400000–0x403FFF，擦了就没有恢复来源。
 
 ## 7. 恢复
 
 | 场景 | 操作 |
 |---|---|
-| 回出厂固件（2.1） | `restore_21v.bat`：出厂 recovery 镜像写回 0x404000（155,648 B）。0x42A000 起的出厂 app 从未被覆盖，第一级槽复原即整机复原 |
+| 回出厂固件（2.1） | `restore_21v.bat`：将本板完整原厂备份 `zkc21v-app-0x404000.bin` 写回 `0x404000` |
 | 回出厂固件（4.2） | `restore_42v.bat`：`backup\zkc42v-app-0x404000.bin` 写回 0x404000。前置条件：做过 `backup_42v.bat` |
 | 恢复全部已备份范围 | `loadbin backup-0x404000.bin, 0x404000`——起点是 0x404000，不是 0x400000 |
 

@@ -17,7 +17,8 @@
 | RGB LED | 状态机已实现，灯语见 [HARDWARE.md](HARDWARE.md)；整套灯效未逐项实测 | 板上无 LED |
 | 驱动文件 | `src/epd_ssd1680.c` | `src/epd_jd79668.c` |
 
-两板都未实现：OTA、低功耗（默认不睡，`PM=1` 选配）、局部刷新、图片落盘、按键/NFC/电池电压、GUI。
+本节记录早期调屏阶段的实测结果。后续固件已增加 NFC 唤醒、低功耗及 Bootloader OTA 协议，
+当前更新流程见 [OTA.md](OTA.md)。
 OEM SecureBoot/EFUSE 状态未验证——不过 2.1 已实际启动过自制固件，protected/MBR/工厂区从未被写过。
 
 ## 2. 2.1 花屏结案报告

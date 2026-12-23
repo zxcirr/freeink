@@ -1,7 +1,7 @@
-// Restore the ZKC21V first-slot (0x404000, 155648 bytes) to the stock InkTag
-// recovery image saved earlier as restore-appslot-0x404000.bin.
+// Restore the full readable factory backup for this ZKC21V board.
 h
-loadbin backup\restore-appslot-0x404000.bin, 0x404000
+loadbin backup\zkc21v-app-0x404000.bin, 0x404000
+verifybin backup\zkc21v-app-0x404000.bin, 0x404000
 r
 g
 exit

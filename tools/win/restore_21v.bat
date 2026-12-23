@@ -1,5 +1,5 @@
 @echo off
-rem Restore ZKC21V first slot to stock InkTag recovery
+rem Restore the full ZKC21V factory backup
 @rem no setlocal here: keep the JLink path found by find_jlink.bat
 pushd %~dp0..\..
 call "%~dp0find_jlink.bat" || (popd & exit /b 1)

@@ -60,19 +60,22 @@ cd android
 pip install -r host/requirements.txt
 ```
 
-### 2. 编译固件
+### 2. 获取或编译固件
+
+固件采用独立 Bootloader + 单 App 布局，支持重启到 Bootloader 后通过 BLE 更新 App。
+已发布的固件及下载清单位于 [firmware/releases/](firmware/releases/)。首次 J-Link 安装使用对应板型的
+`*_install.bin`，之后蓝牙 OTA 使用 `latest.json` 中的 App 镜像。
 
 SDK 子集已经放在 `sdk/` 里，不用另外下载。工具链用 [ARM GNU Toolchain](https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads)（xPack 12.3.1 或官方 14.2 均可，Debian 仓库自带的旧版 GCC 14 链接会报错）。
 
 ```bash
-cd firmware/gcc
-make BOARD=ZKC21V -j4
-make BOARD=ZKC42V -j4
+python3 firmware/tools/release.py release -j4
 ```
 
 固件上电、NFC 唤醒和复位后默认保留 5 秒启动缓冲（`STARTUP_GRACE_MS=5000`），再初始化 BLE 和低功耗流程。需要调整时传入 `STARTUP_GRACE_MS=毫秒数`。
 
-生成的 bin 在 `firmware/build/` 下。如果要用外部 SDK，传 `SDK_ROOT=/path/to/OM6626-SDK`。
+脚本编译两种板型的 Boot 和 App，产物位于 `firmware/build/`，发布文件位于 `firmware/releases/`。
+单独构建及外部 SDK 配置见 [docs/HARDWARE.md](docs/HARDWARE.md)。
 
 ### 3. 备份并烧录（首次需要 J-Link）
 
@@ -81,7 +84,7 @@ make BOARD=ZKC42V -j4
 - Windows 直接跑 `tools/win/` 下的脚本：`backup_42v.bat` → `flash_42v.bat`（2.13 寸用 `21v`）
 - 手动 J-Link 命令见 [docs/HARDWARE.md](docs/HARDWARE.md)
 
-> 注意：固件只写 `0x404000`。**不要全片擦除**，也不要碰 `0x400000–0x403FFF`（引导和工厂校准区，擦了没法恢复）。烧完拔掉 SWD 给板子重新上电。NFC 标签请用 App「更多 → 写入一碰启动 NFC 标签」写入当前板子的真实 BLE 地址和名称；固件默认关闭开机自动写 I²C NFC，避免占用 SWD 引脚。
+> 首次安装包写入 `0x404000–0x477FFF`，覆盖原厂 recovery 和 App 镜像范围，务必先保存完整可读 Flash 备份。**不要全片擦除**，也不要碰原厂启动校准区及 MBR。烧完拔掉 SWD 给板子重新上电。NFC 标签请用 App「更多 → 写入一碰启动 NFC 标签」写入当前板子的真实 BLE 地址和名称；固件默认关闭开机自动写 I²C NFC，避免占用 SWD 引脚。
 
 ### 4. 蓝牙发图
 
@@ -114,7 +117,7 @@ python host/zkc_epd.py --name ZKC42V --image today.png
 
 ## 目录和文档
 
-- `firmware/`：OM6626 固件、bootloader（WIP）和 J-Link 脚本
+- `firmware/`：OM6626 固件、BLE OTA Bootloader、发布文件与 J-Link 脚本
 - `android/`：Android 客户端（NFC 一碰启动、BLE 传图、三色预览、在线日历、状态牌图片）
 - `host/`：BLE 发图脚本 `zkc_epd.py`、日历生成器 `calendar_card.py`、NFC NDEF 辅助脚本 `nfc_ndef.py`
 - `tools/win/`：Windows 一键批处理脚本
@@ -127,12 +130,12 @@ python host/zkc_epd.py --name ZKC42V --image today.png
 - [docs/WINDOWS.md](docs/WINDOWS.md)：Windows 使用说明和完整命令行参数
 - [docs/protocol.md](docs/protocol.md)：BLE 协议、图像格式与 NFC NDEF 契约
 - [docs/BRINGUP.md](docs/BRINGUP.md)：调屏记录、花屏排查和功耗实测
-- [docs/OTA.md](docs/OTA.md)：A/B 双槽 OTA 设计（未实现）
+- [docs/OTA.md](docs/OTA.md)：Boot + App 升级协议、下载清单和发布流程
 
 ## 目前的限制
 
 - 只支持全刷，没有局部刷新
-- 暂不支持 OTA，更新固件要接 J-Link（板子睡着时先贴一下 NFC 或重上电唤醒再连 SWD）
+- v0.2.0 固件已实现 Bootloader OTA 协议，首次迁移仍需 J-Link，Android 升级入口及实机验证待完成
 - 图片收到后直接刷屏，不存 Flash
 
 ## 许可

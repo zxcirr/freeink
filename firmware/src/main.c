@@ -9,6 +9,12 @@
 #include "epd.h"
 #include "ble_epd.h"
 #include "led.h"
+#include "fw_update.h"
+
+__attribute__((section(".app_identity"), used))
+const fw_identity_t freeink_app_identity = {
+    FW_IDENTITY_MAGIC, FW_BOARD_ID, FW_VERSION_CODE
+};
 
 #ifndef STARTUP_GRACE_MS
 #define STARTUP_GRACE_MS 5000u
@@ -61,7 +67,8 @@ int main(void)
         .smp_sc_support = OB_LE_HOST_SC_PAIRING,
     };
 
-    drv_wdt_init(0);
+    /* A newly installed image has one guarded startup to confirm BLE readiness. */
+    drv_wdt_init(fw_trial_pending() ? 60000 : 0);
 #if STARTUP_GRACE_MS
     /* Formal post-power startup grace period. Keep the system in a stable
        state for phone wake/connection and service access before BLE startup

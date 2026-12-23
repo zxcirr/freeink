@@ -1,6 +1,8 @@
-// Flash FreeInk to ZKC42V (4.2"). Run via flash_42v.bat.
+// Install FreeInk Boot + App to ZKC42V after a full factory backup.
+// The install image covers 0x404000..0x477FFF.
 h
-loadbin firmware\build\freeink_ZKC42V.bin, 0x404000
+loadbin firmware\releases\freeink_ZKC42V_install.bin, 0x404000
+verifybin firmware\releases\freeink_ZKC42V_install.bin, 0x404000
 r
 g
 exit

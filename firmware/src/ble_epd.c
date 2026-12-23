@@ -36,16 +36,7 @@
 #include "ble_epd.h"
 #include "led.h"
 #include "nfc_ndef.h"
-
-#define EPD_SERVICE_UUID_BYTES \
-    { 0x9E, 0xCA, 0xDC, 0x24, 0x0E, 0xE5, 0xA9, 0xE0, \
-      0x93, 0xF3, 0xA3, 0xB5, 0x01, 0x00, 0x40, 0x6E }
-#define EPD_CMD_UUID_BYTES \
-    { 0x9E, 0xCA, 0xDC, 0x24, 0x0E, 0xE5, 0xA9, 0xE0, \
-      0x93, 0xF3, 0xA3, 0xB5, 0x02, 0x00, 0x40, 0x6E }
-#define EPD_DATA_UUID_BYTES \
-    { 0x9E, 0xCA, 0xDC, 0x24, 0x0E, 0xE5, 0xA9, 0xE0, \
-      0x93, 0xF3, 0xA3, 0xB5, 0x03, 0x00, 0x40, 0x6E }
+#include "fw_update.h"
 
 #define CMD_INFO        0x01
 #define CMD_BEGIN       0x02
@@ -55,18 +46,11 @@
 #define EVT_DONE        0xE2
 #define EVT_ERROR       0xE6
 
-#define STATUS_OK       0x00
-#define STATUS_INVALID  0x01
-#define STATUS_BUSY     0x02
-#define STATUS_CRC      0x03
-#define STATUS_SIZE     0x04
-#define STATUS_STATE    0x05
-
 #define INVALID_CONN    0xFF
 
-static const uint8_t service_uuid[16] = EPD_SERVICE_UUID_BYTES;
-static const uint8_t cmd_uuid[16] = EPD_CMD_UUID_BYTES;
-static const uint8_t data_uuid[16] = EPD_DATA_UUID_BYTES;
+static const uint8_t service_uuid[16] = FREEINK_SERVICE_UUID_BYTES;
+static const uint8_t cmd_uuid[16] = FREEINK_CMD_UUID_BYTES;
+static const uint8_t data_uuid[16] = FREEINK_DATA_UUID_BYTES;
 
 static const ob_gatt_item_t atts[] = {
     { ob_att_char_def, OB_UUID_16BIT, OB_ATT_PROP_READ },
@@ -97,6 +81,9 @@ static volatile uint8_t s_pending;   /* 1 = display image, 2 = clear */
 static uint8_t s_pending_seq;
 static volatile uint8_t s_nfc_wake_pending;
 static uint8_t s_adv_active;
+static bool s_boot_reset_pending;
+static bool s_trial_pending;
+static evt_timer_t s_boot_reset_timer;
 #if NFC_WAKE_ENABLE
 static evt_timer_t s_sleep_timer;
 static evt_timer_t s_conn_idle_timer;
@@ -120,11 +107,7 @@ static uint8_t s_scan[] = {
     0x0C, 0x09, 'Z', 'K', 'C', '4', '2', 'V', '-', '0', '0', '0', '0'
 };
 
-#if defined(BOARD_ZKC21V)
-static uint8_t s_random_addr[6] = { 0xC0, 0x21, 0x00, 0x00, 0x5A, 0xE5 };
-#else
-static uint8_t s_random_addr[6] = { 0xC0, 0x42, 0x00, 0x00, 0x5A, 0xE5 };
-#endif
+static uint8_t s_random_addr[6];
 static ob_adv_param_t s_adv_param;
 static ob_data_t s_adv_data = { s_adv, sizeof(s_adv) };
 static ob_data_t s_scan_data = { s_scan, sizeof(s_scan) };
@@ -132,23 +115,6 @@ static ob_data_t s_scan_data = { s_scan, sizeof(s_scan) };
 static uint16_t rd16(const uint8_t *p)
 {
     return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
-}
-
-static uint32_t rd32(const uint8_t *p)
-{
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-
-static uint32_t crc32(const uint8_t *data, uint32_t len)
-{
-    uint32_t crc = 0xFFFFFFFFu;
-    while (len--) {
-        crc ^= *data++;
-        for (int i = 0; i < 8; i++)
-            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
-    }
-    return ~crc;
 }
 
 static uint16_t max_chunk(void)
@@ -263,6 +229,14 @@ static void arm_conn_idle_timer(void)
 }
 #endif
 
+static void boot_reset_cb(evt_timer_t *timer, void *param)
+{
+    (void)timer;
+    (void)param;
+    led_set_pattern(LED_OFF);
+    drv_pmu_cpu_reset();
+}
+
 static void handle_command(const uint8_t *data, uint16_t len)
 {
     if (len < 2)
@@ -277,7 +251,40 @@ static void handle_command(const uint8_t *data, uint16_t len)
     const uint8_t *p = data + 2;
     uint16_t plen = len - 2;
 
+    if (s_boot_reset_pending) {
+        reply(opcode, seq, STATUS_BUSY, NULL, 0);
+        return;
+    }
+
     switch (opcode) {
+    case CMD_FW_INFO: {
+        uint8_t info[FW_INFO_SIZE];
+        if (plen) {
+            reply(opcode, seq, STATUS_INVALID, NULL, 0);
+            break;
+        }
+        uint8_t flags = FW_FLAG_IMAGE_VALID;
+        if (!s_trial_pending)
+            flags |= FW_FLAG_BOOTABLE;
+        fw_info(info, FW_MODE_APP, flags,
+                FW_VERSION_CODE, 0);
+        reply(opcode, seq, STATUS_OK, info, sizeof(info));
+        break;
+    }
+    case CMD_ENTER_BOOT:
+        if (plen) {
+            reply(opcode, seq, STATUS_INVALID, NULL, 0);
+        } else if (s_transfer_active || s_pending || s_trial_pending) {
+            reply(opcode, seq, STATUS_BUSY, NULL, 0);
+        } else if (!fw_request_boot()) {
+            reply(opcode, seq, STATUS_FLASH, NULL, 0);
+        } else {
+            s_boot_reset_pending = true;
+            reply(opcode, seq, STATUS_OK, NULL, 0);
+            evt_timer_set(&s_boot_reset_timer, 1000, EVT_TIMER_ONE_SHOT,
+                          boot_reset_cb, NULL);
+        }
+        break;
     case CMD_INFO: {
         uint8_t out[8];
         uint16_t chunk = max_chunk();
@@ -300,8 +307,8 @@ static void handle_command(const uint8_t *data, uint16_t len)
         uint16_t w = rd16(p);
         uint16_t h = rd16(p + 2);
         uint8_t fmt = p[4];
-        uint32_t total = rd32(p + 5);
-        uint32_t crc = rd32(p + 9);
+        uint32_t total = fw_read_u32(p + 5);
+        uint32_t crc = fw_read_u32(p + 9);
 
         if (w != EPD_WIDTH || h != EPD_HEIGHT || fmt != EPD_DEFAULT_FORMAT ||
             total != EPD_IMAGE_BYTES || total > sizeof(s_image)) {
@@ -327,7 +334,7 @@ static void handle_command(const uint8_t *data, uint16_t len)
             reply(opcode, seq, STATUS_INVALID, NULL, 0);
             break;
         }
-        uint32_t crc = rd32(p);
+        uint32_t crc = fw_read_u32(p);
         if (!s_transfer_active) {
             reply(opcode, seq, STATUS_STATE, NULL, 0);
             break;
@@ -336,7 +343,7 @@ static void handle_command(const uint8_t *data, uint16_t len)
             reply(opcode, seq, STATUS_SIZE, NULL, 0);
             break;
         }
-        if (crc != s_crc_expected || crc32(s_image, s_expected) != s_crc_expected) {
+        if (crc != s_crc_expected || fw_crc32(s_image, s_expected) != s_crc_expected) {
             reply(opcode, seq, STATUS_CRC, NULL, 0);
             break;
         }
@@ -372,7 +379,7 @@ static void handle_data(const uint8_t *data, uint16_t len)
 #if NFC_WAKE_ENABLE
     arm_conn_idle_timer();
 #endif
-    uint32_t offset = rd32(data);
+    uint32_t offset = fw_read_u32(data);
     uint16_t n = len - 4;
     if (offset != s_received || offset + n > s_expected) {
         return; /* host will fail on commit CRC/size */
@@ -413,10 +420,17 @@ static void ble_event_cb(uint16_t evt_id, const omble_evt_t *evt)
         break;
 
     case OB_GAP_EVT_ADV_STATE_CHANGED:
-        if (evt->gap.adv_state_changed.state == OB_GAP_ADV_ST_STARTED)
+        if (evt->gap.adv_state_changed.state == OB_GAP_ADV_ST_STARTED) {
             s_adv_active = 1;
-        else
+            if (s_trial_pending) {
+                if (!fw_confirm_running())
+                    drv_pmu_cpu_reset();
+                s_trial_pending = false;
+                drv_wdt_init(0);
+            }
+        } else {
             s_adv_active = 0;
+        }
         break;
 
     case OB_GATT_EVT_MTU_EXCHANGED:
@@ -440,107 +454,22 @@ static void ble_event_cb(uint16_t evt_id, const omble_evt_t *evt)
     }
 }
 
-static int addr_is_valid(const uint8_t a[6])
-{
-    int all0 = 1, allf = 1;
-    for (int i = 0; i < 6; i++) {
-        if (a[i] != 0x00) all0 = 0;
-        if (a[i] != 0xFF) allf = 0;
-    }
-    return !all0 && !allf;
-}
-
-/* Read factory BD_ADDRESS (tag 0x01, len 6) from OnMicro CONF sector
- * (0x4FE000 on 1 MiB boards, or 0x4FF000 fallback). Read-only XIP scan. */
-static int read_factory_conf_addr(uint32_t base, uint8_t out[6])
-{
-    const uint8_t *sec = (const uint8_t *)base;
-    if (sec[0] != 'C' || sec[1] != 'O' || sec[2] != 'N' || sec[3] != 'F')
-        return 0;
-
-    uint32_t off = 0x100;
-    while (off + 3 <= 0x1000) {
-        uint8_t tag = sec[off];
-        if (tag == 0xFF || tag == 0x00)
-            break;
-        uint16_t len = (uint16_t)sec[off + 1] | ((uint16_t)sec[off + 2] << 8);
-        if (off + 3 + len > 0x1000)
-            break;
-        if (tag == 0x01 && len == 6 && addr_is_valid(&sec[off + 3])) {
-            memcpy(out, &sec[off + 3], 6);
-            return 1;
-        }
-        off += 3 + len;
-    }
-    return 0;
-}
-
-static void derive_unique_ble_addr(uint8_t out[6])
-{
-    uint8_t raw[6];
-    if (read_factory_conf_addr(0x004FE000u, raw) ||
-        read_factory_conf_addr(0x004FF000u, raw)) {
-        memcpy(out, raw, 6);
-        /* BLE Core Spec static random address requires two MSBs == 0b11. */
-        out[5] |= 0xC0u;
-        return;
-    }
-
-    /* Fallback: derive deterministic 48-bit ID from chip eFuse (CP/UID). */
-    uint8_t efuse[EFUSE_TOTAL_SIZE];
-    drv_efuse_init();
-    drv_efuse_read(0, efuse, sizeof(efuse));
-    uint32_t h1 = crc32(efuse, sizeof(efuse));
-    uint32_t h2 = crc32(efuse + 16, 16) ^ 0xA55A1234u;
-    if (h1 != 0 && h1 != 0xFFFFFFFFu) {
-        out[0] = (uint8_t)(h1 & 0xFFu);
-        out[1] = (uint8_t)((h1 >> 8) & 0xFFu);
-        out[2] = (uint8_t)((h1 >> 16) & 0xFFu);
-        out[3] = (uint8_t)((h1 >> 24) & 0xFFu);
-        out[4] = (uint8_t)(h2 & 0xFFu);
-        out[5] = (uint8_t)(((h2 >> 8) & 0x3Fu) | 0xC0u);
-    }
-}
-
-static char hex_nibble(uint8_t v)
-{
-    v &= 0x0Fu;
-    return (char)(v < 10 ? ('0' + v) : ('A' + (v - 10)));
-}
-
 void ble_epd_init(void)
 {
     uint16_t handle = 0;
 
-    derive_unique_ble_addr(s_random_addr);
-
-    /* Update primary ADV shortened name ("ZKC42V"/"ZKC21V") and scan response
-       complete name ("ZKC42V-XXXX"/"ZKC21V-XXXX") using the board's MAC tail. */
-    const char *name = BLE_NAME;
-    uint8_t n = 0;
-    while (name[n] && n < 6) {
-        s_adv[5 + n] = (uint8_t)name[n];
-        s_scan[2 + n] = (uint8_t)name[n];
-        n++;
-    }
-    s_adv[3] = n + 1;
-    s_scan[2 + n]     = '-';
-    s_scan[2 + n + 1] = (uint8_t)hex_nibble(s_random_addr[1] >> 4);
-    s_scan[2 + n + 2] = (uint8_t)hex_nibble(s_random_addr[1]);
-    s_scan[2 + n + 3] = (uint8_t)hex_nibble(s_random_addr[0] >> 4);
-    s_scan[2 + n + 4] = (uint8_t)hex_nibble(s_random_addr[0]);
-    s_scan[0] = n + 6;
-
-    /* Sync this board's unique BLE address & name into its NFC tag EEPROM
-       on cold power-on (only when no SWD debugger is attached). */
-    char full_name[14];
-    memcpy(full_name, &s_scan[2], n + 5);
-    full_name[n + 5] = '\0';
+    char full_name[12];
+    fw_ble_identity(s_random_addr, full_name);
+    memcpy(s_adv + 5, BLE_NAME, 6);
+    memcpy(s_scan + 2, full_name, 11);
+    s_trial_pending = fw_trial_pending();
     nfc_ndef_sync_on_boot(s_random_addr, full_name, EPD_WIDTH, EPD_HEIGHT);
 
-    ob_gatts_add_service(&serv, &handle);
+    uint32_t service_status = ob_gatts_add_service(&serv, &handle);
     s_start_handle = handle;
-    ob_event_callback_reg(ble_event_cb);
+    uint32_t callback_status = ob_event_callback_reg(ble_event_cb);
+    if (s_trial_pending && (service_status || callback_status))
+        drv_pmu_cpu_reset();
     adv_start();
 #if NFC_WAKE_ENABLE
     arm_adv_window();
@@ -555,7 +484,7 @@ void ble_epd_on_nfc_wake(void)
 
 int ble_epd_has_work(void)
 {
-    return (s_pending != 0) || (s_nfc_wake_pending != 0);
+    return (s_pending != 0) || (s_nfc_wake_pending != 0) || s_boot_reset_pending;
 }
 
 void ble_epd_task(void)
