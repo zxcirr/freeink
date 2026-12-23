@@ -2,6 +2,8 @@
 
 从固件 v0.2.0 开始，设备使用独立的 Bootloader 和一个 App 镜像。正常启动时 Boot 校验 App 后直接跳转。Android 请求升级时，App 持久化升级标记并重启到 Boot，后续 BLE 传输和 Flash 擦写均由 Boot 处理。
 
+v0.2.1 修复了实际 ZKC42V 测试中 Flash 擦除期间蓝牙中断触发的 HardFault。擦除和写入由 SDK 临界区保护，Flash 操作完成后恢复中断。Boot 恢复模式独立初始化 DCDC 和 32 kHz RC 时钟。已经安装 v0.2.0 Bootloader 的设备需要使用 v0.2.1 安装包重新进行一次 J-Link 安装，随后使用相同的 BLE 升级协议 v1。
+
 ## Flash 布局
 
 | 地址（含首尾） | 用途 | 大小 |
@@ -121,4 +123,13 @@ python3 firmware/tools/release.py release -j4
 
 首次安装使用 `*_install.bin`，可通过 `tools/win/flash_21v.bat` / `flash_42v.bat` 完成。若要恢复原厂布局，使用首次安装前的完整可读 Flash 备份。
 
-当前实现已通过两款板型的编译、镜像校验验证。BLE Flash 擦写、看门狗恢复和首次 Boot→App 跳转仍需在实机上验证。
+## 实机验证记录
+
+2026-12-23 使用 WSL2 ARM GNU Toolchain 14.2、J-Link V7.88j 和 Windows BLE 测试 ZKC42V。
+
+- 首次安装包烧录及回读校验通过，Boot→App 跳转、App 版本查询和 `ENTER_BOOT` 通过。
+- v0.2.0 在第一块固件数据的扇区擦除阶段触发 HardFault。v0.2.1 使用临界区保护后，首次擦写和逐块回读通过。
+- 实机通过错误板型拒绝、重复分包确认、非顺序 offset 拒绝，以及部分写入后断开连接并重新进入 Boot 的验证。
+- 一次完整镜像测试在写入 33,276 / 153,504 字节时被测试总时限终止，已确认该部分的实际 Flash 写入应答正常。Windows 后续出现间歇性扫描及 GATT 连接失败，整包提交及升级后启动验证仍需完成。
+- 测试结束后重新安装正式 v0.2.1 组合固件，J-Link 回读与安装包一致。`0x478000–0x4EFFFF` 和 `0x4F2000–0x4FFFFF` 与测试前备份逐字节一致。
+- 两款板型均通过编译、发布包验证和模拟 Flash 测试，ZKC21V 尚未进行实机 OTA。

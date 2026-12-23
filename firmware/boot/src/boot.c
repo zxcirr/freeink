@@ -359,6 +359,9 @@ int main(void)
         .max_gatt_write_cache = OB_LE_HOST_ATT_WRITE_CACHE_SIZE,
         .smp_sc_support = OB_LE_HOST_SC_PAIRING,
     };
+    /* Recovery must initialize the board clocks even if the App never ran. */
+    drv_pmu_dcdc_enable(true);
+    drv_pmu_select_32k(PMU_32K_SEL_RC);
     led_init();
     drv_rf_init();
     evt_init();

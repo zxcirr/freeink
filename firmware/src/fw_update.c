@@ -39,7 +39,11 @@ bool fw_flash_erase(uint32_t address)
         !flash_range_valid(address, FW_SECTOR_SIZE))
         return false;
 
+    /* Radio IRQs must not fetch vectors or XIP code while the Flash is busy.
+       Keep the caller's IRQ state disabled until the SDK erase completes. */
+    OM_CRITICAL_BEGIN();
     drv_sfs_erase(address - FW_FLASH_BASE, FW_SECTOR_SIZE);
+    OM_CRITICAL_END();
     uint32_t buffer[64];
     for (uint32_t offset = 0; offset < FW_SECTOR_SIZE; offset += sizeof(buffer)) {
         flash_read(address + offset, buffer, sizeof(buffer));
@@ -73,7 +77,9 @@ bool fw_flash_write(uint32_t address, const void *data, uint32_t length)
 {
     if (!flash_range_valid(address, length) || ((uintptr_t)data & 3u))
         return false;
+    OM_CRITICAL_BEGIN();
     drv_sfs_write(address - FW_FLASH_BASE, data, length);
+    OM_CRITICAL_END();
     return fw_flash_matches(address, data, length);
 }
 

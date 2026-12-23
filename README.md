@@ -135,7 +135,7 @@ python host/zkc_epd.py --name ZKC42V --image today.png
 ## 目前的限制
 
 - 只支持全刷，没有局部刷新
-- v0.2.0 固件已实现 Bootloader OTA 协议，首次迁移仍需 J-Link，Android 升级入口及实机验证待完成
+- v0.2.1 固件已实现 Bootloader OTA 协议并修复 ZKC42V 实机擦写异常，首次迁移仍需 J-Link，整包 OTA 验证情况见 [OTA.md](docs/OTA.md)
 - 图片收到后直接刷屏，不存 Flash
 
 ## 许可

@@ -79,7 +79,7 @@ NFC 引脚（ZKC42VM-NA / ZKC21V-N 实机出厂记录 `0x4A7100` 确认，芯片
 | 0x4F9000–0x4FCFFF | 空白 | — |
 | 0x4FD000–0x4FFFFF | 出厂 NVDS / BKUP / CONF | 从未被覆盖 |
 
-当前 FreeInk v0.2.0 使用一个 Bootloader 和一个 App。首次安装覆盖原厂 recovery 及 App 镜像范围。
+当前 FreeInk 使用一个 Bootloader 和一个 App。首次安装覆盖原厂 recovery 及 App 镜像范围。
 
 | 地址 | 内容 | 大小 |
 |---|---|---:|
