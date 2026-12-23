@@ -49,7 +49,7 @@ cd android
 
 产物位于 `android/app/build/outputs/apk/debug/app-debug.apk`。
 
-当前正式发布：**v0.1.0**，APK 下载见 [GitHub Releases](https://github.com/zxcirr/freeink/releases/tag/v0.1.0)。
+当前 Android 版本为 **v0.1.1**，配套固件版本为 **v0.2.3**。[GitHub Releases](https://github.com/zxcirr/freeink/releases/tag/v0.1.1)
 
 ## 怎么用
 

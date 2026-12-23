@@ -39,3 +39,4 @@
 - 正式 v0.2.3 App 通过 ENTER_BOOT 进入 Boot，FW_INFO 返回 mode=1、flags=0x0D、versionCode=203。使用高速 OTA 重新写入同版本的 154,016 字节正式 App 全镜像，所有窗口累计确认通过，耗时 169.66 秒（约 908 B/s）。DFU_END 收到 `94 29 00`，重启后的 FW_INFO 返回 mode=0、flags=0x05、versionCode=203。
 - 升级后第二次高速发图的 30,000 字节 DATA 在 2.6 秒内传完，COMMIT 返回 OK，该次 DONE 通知等待超时。
 - 手机蓝牙关闭后的复测取得完整 1,032,192 字节 SWD 回读。Boot 和正式 App 字节一致，App 的 SHA-256 为 `0e74bc7d7ee65a84626d62f40cb2c7c3e2b9912ba0dffaf52187206650919103`，元数据 attempted/confirmed 均为 0，升级请求扇区全为 `0xFF`。`0x478000–0x4EFFFF` 和 `0x4F2000–0x4FFFFF` 与初始备份逐字节一致。复测高速图片 DATA 耗时 14.5 秒，含刷屏及协议交互共 32.09 秒并收到 DONE。CLEAR 收到 DONE，耗时 15.92 秒。实机通过带响应传图、高速传图、清屏、完整 OTA、启动和最终回读，测试期间使用 J-Link 保持可调试状态。
+- 固件 v0.2.3 与 Android v0.1.1 通过 GitHub Release `v0.1.1` 联合发布，包含两款板型的完整 J-Link 安装包和 App OTA 镜像。

@@ -6,14 +6,15 @@ Android 客户端位于 `android/`，采用 Kotlin、Jetpack Compose Material 3 
 
 | 项目 | 当前值 |
 |---|---|
-| 应用版本 | v0.1.0 |
+| 源码版本 | v0.1.1（versionCode 15） |
+| 正式发布 APK | [v0.1.1](https://github.com/zxcirr/freeink/releases/tag/v0.1.1) |
 | 应用包名 | `com.freeink.app` |
 | Android 版本 | minSdk 26 / targetSdk 35 |
 | 连接方式 | NFC 唤醒、BLE 自动扫描和手动选择 |
-| 图像功能 | 相册发图、三色预览、测试卡、清屏 |
+| 图像功能 | 相册发图、实时三色预览、测试卡、清屏 |
 | 卡片功能 | 日历、文字便签、状态牌图片 |
 | 图像传输 | 带响应 DATA 分块写入、CRC32 校验、DONE 通知 |
-| 固件接入 | 当前客户端需补齐 FW_INFO 模式识别、BLE OTA 和高速图片传输支持 |
+| 固件接入 | 更多页预留固件更新入口，尚需实现 FW_INFO 模式识别、BLE OTA 和高速图片传输 |
 
 构建调试 APK。
 
@@ -106,7 +107,7 @@ Boot 的图片 INFO 返回有效尺寸及 `maxChunk=0`。图片 BEGIN 返回 `ST
 
 ZKC21V 的用户预览使用正常方向的 250×122 横图。生成发送字节流时，对横图顺时针旋转 90°、垂直镜像并在右侧补白至 128×250。ZKC42V 使用原生横屏。两个平面按黑平面、红平面顺序发送，位定义及 CRC 算法见 [protocol.md](protocol.md)。
 
-相册图片支持裁剪、拉伸、旋转、镜像、黑白阈值、红色阈值和抖动。日历卡片优先使用在线农历、黄历、节假日及节气，失败时回退 `cn.6tail:lunar` 本地库。天气通过 wttr.in 获取并显示中文。状态牌图片通过 `StatusImageCatalog` 管理。
+相册图片支持裁剪、拉伸、旋转、镜像、黑白阈值、红色阈值和抖动，参数变化后立即刷新三色预览。日历卡片优先使用在线农历、黄历、节假日及节气，失败时回退 `cn.6tail:lunar` 本地库。天气通过 wttr.in 获取并显示中文。状态牌图片通过 `StatusImageCatalog` 管理。
 
 ## 6. 连接管理与验收
 
