@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
@@ -24,7 +25,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
@@ -46,6 +52,7 @@ fun MoreScreen(
 ) {
     val selectedStatusBoard = state.statusBoard ?: state.board
     val moreActive = state.uploadActive && state.uploadSource == "more"
+    var showFirmwarePlaceholder by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -215,6 +222,22 @@ fun MoreScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                Text("固件", style = MaterialTheme.typography.titleMedium)
+                CompactActionButton("固件更新") {
+                    showFirmwarePlaceholder = true
+                }
+                Text(
+                    "固件更新功能正在开发中，当前版本仅预留入口。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text("NFC", style = MaterialTheme.typography.titleMedium)
                 CompactActionButton("写入一碰启动 NFC 标签") {
                     viewModel.startNfcWrite(activity)
@@ -228,6 +251,21 @@ fun MoreScreen(
             }
         }
         Spacer(modifier = Modifier.height(4.dp))
+    }
+
+    if (showFirmwarePlaceholder) {
+        AlertDialog(
+            onDismissRequest = { showFirmwarePlaceholder = false },
+            title = { Text("固件更新") },
+            text = {
+                Text("固件更新功能正在开发中，暂未开放。当前仅预留入口，不会对墨水屏执行任何操作。")
+            },
+            confirmButton = {
+                TextButton(onClick = { showFirmwarePlaceholder = false }) {
+                    Text("知道了")
+                }
+            },
+        )
     }
 }
 

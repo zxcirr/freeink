@@ -56,11 +56,7 @@ object BwrQuantizer {
         redThreshold: Int = 110,
         dither: Boolean = false,
     ): QuantizedResult {
-        val bitmap = if (source.config == Bitmap.Config.ARGB_8888) {
-            source
-        } else {
-            source.copy(Bitmap.Config.ARGB_8888, false)
-        }
+        val bitmap = ensureArgb(source)
         val width = bitmap.width
         val height = bitmap.height
         require(width % 8 == 0) { "图像宽度必须是 8 的倍数" }
@@ -86,13 +82,7 @@ object BwrQuantizer {
                     continue
                 }
 
-                val luminance = (r * 299 + g * 587 + b * 114) / 1000
-                val isBlack = if (dither) {
-                    val bias = (bayer4[y and 3][x and 3] - 7.5f) * 4f
-                    luminance + bias < threshold
-                } else {
-                    luminance < threshold
-                }
+                val isBlack = isBlack(r, g, b, threshold, dither, x, y)
                 if (isBlack) {
                     black[byteIndex] =
                         (black[byteIndex].toInt() and bitMask.inv()).toByte()
@@ -114,8 +104,75 @@ object BwrQuantizer {
         )
     }
 
-    fun prepareForPreview(source: Bitmap, width: Int, height: Int): Bitmap =
-        centerCrop(source, width, height)
+    /** Quantize any preview width (e.g. ZKC21V 250x122 visible preview) without wire packing. */
+    fun quantizePreview(
+        source: Bitmap,
+        threshold: Int = 128,
+        redThreshold: Int = 110,
+        dither: Boolean = false,
+    ): Bitmap {
+        val bitmap = ensureArgb(source)
+        val width = bitmap.width
+        val height = bitmap.height
+        val pixels = IntArray(width * height)
+        val previewPixels = IntArray(width * height)
+        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val index = y * width + x
+                val color = pixels[index]
+                val r = Color.red(color)
+                val g = Color.green(color)
+                val b = Color.blue(color)
+                previewPixels[index] = when {
+                    isRed(r, g, b, redThreshold) -> Color.rgb(200, 0, 0)
+                    isBlack(r, g, b, threshold, dither, x, y) -> Color.BLACK
+                    else -> Color.WHITE
+                }
+            }
+        }
+        return Bitmap.createBitmap(previewPixels, width, height, Bitmap.Config.ARGB_8888)
+    }
+
+    private fun ensureArgb(source: Bitmap): Bitmap =
+        if (source.config == Bitmap.Config.ARGB_8888) {
+            source
+        } else {
+            source.copy(Bitmap.Config.ARGB_8888, false)
+        }
+
+    private fun isBlack(
+        r: Int,
+        g: Int,
+        b: Int,
+        threshold: Int,
+        dither: Boolean,
+        x: Int,
+        y: Int,
+    ): Boolean {
+        val luminance = (r * 299 + g * 587 + b * 114) / 1000
+        return if (dither) {
+            val bias = (bayer4[y and 3][x and 3] - 7.5f) * 4f
+            luminance + bias < threshold
+        } else {
+            luminance < threshold
+        }
+    }
+
+    fun prepareForPreview(
+        source: Bitmap,
+        width: Int,
+        height: Int,
+        rotate: Int = 0,
+        mirrorX: Boolean = false,
+        mirrorY: Boolean = false,
+        stretch: Boolean = false,
+    ): Bitmap = centerCrop(
+        transform(source, rotate, mirrorX, mirrorY),
+        width,
+        height,
+        stretch,
+    )
 
     fun prepareForDevice(
         source: Bitmap,
@@ -127,28 +184,7 @@ object BwrQuantizer {
         mirrorY: Boolean = false,
         stretch: Boolean = false,
     ): Bitmap {
-        var transformed = source
-        if (rotate != 0 || mirrorX || mirrorY) {
-            val matrix = Matrix()
-            if (rotate != 0) {
-                matrix.postRotate(-rotate.toFloat())
-            }
-            if (mirrorX) {
-                matrix.postScale(-1f, 1f)
-            }
-            if (mirrorY) {
-                matrix.postScale(1f, -1f)
-            }
-            transformed = Bitmap.createBitmap(
-                source,
-                0,
-                0,
-                source.width,
-                source.height,
-                matrix,
-                true,
-            )
-        }
+        val transformed = transform(source, rotate, mirrorX, mirrorY)
         val oriented = if (isZkc21) {
             centerCrop(transformed, 122, 250, stretch)
         } else {
@@ -162,6 +198,34 @@ object BwrQuantizer {
             }
         }
         return padRight(oriented, width, height)
+    }
+
+    private fun transform(
+        source: Bitmap,
+        rotate: Int,
+        mirrorX: Boolean,
+        mirrorY: Boolean,
+    ): Bitmap {
+        if (rotate == 0 && !mirrorX && !mirrorY) return source
+        val matrix = Matrix()
+        if (rotate != 0) {
+            matrix.postRotate(-rotate.toFloat())
+        }
+        if (mirrorX) {
+            matrix.postScale(-1f, 1f)
+        }
+        if (mirrorY) {
+            matrix.postScale(1f, -1f)
+        }
+        return Bitmap.createBitmap(
+            source,
+            0,
+            0,
+            source.width,
+            source.height,
+            matrix,
+            true,
+        )
     }
 
     private fun centerCrop(source: Bitmap, width: Int, height: Int, stretch: Boolean = false): Bitmap {

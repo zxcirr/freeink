@@ -179,6 +179,8 @@ class FreeInkViewModel(application: Application) : AndroidViewModel(application)
     private val tagStore = TagStore(application)
     private var nfcAction = NfcAction.NONE
     private var uploadJob: Job? = null
+    private var imagePreviewJob: Job? = null
+    private var imagePreviewGeneration = 0L
     private var connectJob: Job? = null
     private var activeConnectKey: String? = null
     private var backgroundDisconnectJob: Job? = null
@@ -346,14 +348,8 @@ class FreeInkViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun selectBoard(board: BoardType) {
-        _state.update {
-            it.copy(
-                board = board,
-                previewBitmap = it.sourceBitmap?.let { source ->
-                    BwrQuantizer.prepareForPreview(source, board.visibleWidth, board.visibleHeight)
-                },
-            )
-        }
+        _state.update { it.copy(board = board) }
+        scheduleImagePreview()
     }
 
     fun handleIntent(intent: Intent?) {
@@ -609,14 +605,11 @@ class FreeInkViewModel(application: Application) : AndroidViewModel(application)
                     _state.update {
                         it.copy(
                             sourceBitmap = bitmap,
-                            previewBitmap = BwrQuantizer.prepareForPreview(
-                                bitmap,
-                                it.board.visibleWidth,
-                                it.board.visibleHeight,
-                            ),
+                            previewBitmap = null,
                             status = "图片已载入",
                         )
                     }
+                    scheduleImagePreview()
                 }
             }
         }
@@ -643,6 +636,40 @@ class FreeInkViewModel(application: Application) : AndroidViewModel(application)
                 mirrorY = mirrorY,
                 stretch = stretch,
             )
+        }
+        scheduleImagePreview()
+    }
+
+    private fun scheduleImagePreview() {
+        val snapshot = _state.value
+        val source = snapshot.sourceBitmap
+        imagePreviewGeneration += 1
+        val generation = imagePreviewGeneration
+        imagePreviewJob?.cancel()
+        imagePreviewJob = null
+        if (source == null) return
+        imagePreviewJob = viewModelScope.launch {
+            val preview = withContext(Dispatchers.Default) {
+                val board = snapshot.board
+                val prepared = BwrQuantizer.prepareForPreview(
+                    source = source,
+                    width = board.visibleWidth,
+                    height = board.visibleHeight,
+                    rotate = snapshot.rotate,
+                    mirrorX = snapshot.mirrorX,
+                    mirrorY = snapshot.mirrorY,
+                    stretch = snapshot.stretch,
+                )
+                BwrQuantizer.quantizePreview(
+                    source = prepared,
+                    threshold = snapshot.threshold.toInt(),
+                    redThreshold = snapshot.redThreshold.toInt(),
+                    dither = snapshot.dither,
+                )
+            }
+            if (generation == imagePreviewGeneration) {
+                _state.update { it.copy(previewBitmap = preview) }
+            }
         }
     }
 
@@ -784,12 +811,7 @@ class FreeInkViewModel(application: Application) : AndroidViewModel(application)
                     dither = current.dither,
                 )
                 withContext(Dispatchers.Main) {
-                    _state.update {
-                        it.copy(
-                            previewBitmap = result.previewBitmap,
-                            status = "开始传输",
-                        )
-                    }
+                    _state.update { it.copy(status = "开始传输") }
                 }
                 ble.upload(result.wirePayload) { progress ->
                     _state.update {
