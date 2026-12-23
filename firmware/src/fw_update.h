@@ -15,8 +15,8 @@
 #define FW_SECTOR_SIZE 4096u
 #define FW_IDENTITY_OFFSET 0x100
 
-#define FW_VERSION_NAME "0.2.1"
-#define FW_VERSION_CODE 201
+#define FW_VERSION_NAME "0.2.2"
+#define FW_VERSION_CODE 202
 #define FW_BOOT_PROTOCOL 1
 #define FW_IDENTITY_MAGIC 0x50504146
 #define FW_RECORD_MAGIC 0x4B4E4946
@@ -35,6 +35,8 @@
 #define CMD_DFU_DATA    0x13
 #define CMD_DFU_END     0x14
 #define CMD_DFU_ABORT   0x15
+#define CMD_DFU_BEGIN_FAST 0x16
+#define CMD_DFU_FLUSH      0x17
 
 #define STATUS_OK       0x00
 #define STATUS_INVALID  0x01
@@ -49,6 +51,7 @@
 #define FW_FLAG_IMAGE_VALID  0x01
 #define FW_FLAG_TRANSFER    0x02
 #define FW_FLAG_BOOTABLE    0x04
+#define FW_FLAG_FAST_DFU    0x08
 #define FW_INFO_SIZE    14
 
 #define FREEINK_SERVICE_UUID_BYTES \

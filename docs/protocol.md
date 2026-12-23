@@ -5,7 +5,7 @@
 ```text
 Service  6E400001-B5A3-F393-E0A9-E50E24DCCA9E
 CMD      6E400002-B5A3-F393-E0A9-E50E24DCCA9E   write + notify
-DATA     6E400003-B5A3-F393-E0A9-E50E24DCCA9E   write (offset + chunk)
+DATA     6E400003-B5A3-F393-E0A9-E50E24DCCA9E   write / write without response
 ```
 
 The host must enable notifications on CMD. All multi-byte values are
@@ -100,6 +100,23 @@ No payload. Reply `[0x84, seq, 0]`.
 ### 0x05 CLEAR
 
 No payload. Reply `[0x85, seq, 0]`, then `[0xE2, seq, 0]` after the clear.
+
+### 0x06 PROGRESS (firmware v0.2.2)
+
+No payload. During an active image transfer, reply:
+
+```text
+[0x86, seq, 0, received u32]
+```
+
+The host may send DATA using Write Without Response in bursts of up to
+4096 image bytes, then query PROGRESS once per burst. If `received` is less
+than the end of the burst, continue from the returned offset. BEGIN and
+COMMIT retain their existing image-size and CRC32 validation. Firmware
+requests a 15 ms connection interval during this accelerated transfer and
+requests the initial connection parameters again on COMMIT, ABORT or CLEAR.
+Devices that reject PROGRESS with INVALID can continue using acknowledged
+DATA writes.
 
 ## Image format 2
 

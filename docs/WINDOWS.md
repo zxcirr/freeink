@@ -80,7 +80,8 @@ py -3 host\zkc_epd.py --name ZKC21V --clear
   `LED_IDLE_BLINK` 改回 1 重编固件。
 - 同桌两块板都在广播时，用 `--address` 点名，或先关掉另一块。
 - 刷屏期间面板黑白红闪几次属于正常工作过程；COMMIT 后最长约 30 s 完成。
-- 发送慢不是故障：4.2 一张 30,000 字节按 240 字节分块、逐条等待写响应，就是需要这么久。
+- v0.2.2 及更新固件支持图片高速传输，Python 上位机自动使用 DATA 无响应写入和累计进度确认。
+  旧固件继续按分块等待写响应的方式发送。屏幕自身的全刷时间不受蓝牙提速影响。
 - UUID 版本：当前固件用标准 NUS UUID（`6e400001-b5a3-f393-…`）；更早的一版固件曾把中间两段
   字节写反（`…-a3b5-93f3-…`）。host 两种都识别、自动挑实际存在的那个；重烧最新固件后按标准走。
 - Windows GATT 缓存：host 已带 `winrt={"use_cached_services": False}`；仍找不到服务时，
@@ -94,5 +95,5 @@ py -3 host\zkc_epd.py --name ZKC21V --clear
 | 找不到 GATT 服务 | 板上是旧版固件（UUID 反转那版），重烧最新 bin |
 | `--preview` 正常但屏花 | 驱动时序问题，按 [BRINGUP.md](BRINGUP.md) 第 4 节排查 |
 | 文字镜像/方向不对 | 先看 `--preview` 确认数据本身没错，再组合 `--rotate` / `--mirror` |
-| 发送特别慢 | 正常现象，见第 6 节 |
+| 发送特别慢 | 核对固件版本及上位机是否启用了高速 DATA 写入，见第 6 节 |
 | 屏完全不动、BLE 假死 | `probe_21v.bat` 抓 PC，按 [BRINGUP.md](BRINGUP.md) 第 5 节分析 |

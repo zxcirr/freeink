@@ -13,6 +13,8 @@
 
 #define INVALID_CONN 0xFF
 #define DFU_MAX_CHUNK 236u
+#define DFU_FAST_MAX_CHUNK 240u
+#define DFU_REBOOT_DELAY_MS 6000u
 
 static const uint8_t service_uuid[16] = FREEINK_SERVICE_UUID_BYTES;
 static const uint8_t cmd_uuid[16] = FREEINK_CMD_UUID_BYTES;
@@ -48,6 +50,10 @@ static fw_record_t s_candidate;
 static bool s_active;
 static uint32_t s_received;
 static uint32_t s_erased_until;
+static bool s_fast_mode;
+static uint32_t s_fast_buffer[FW_SECTOR_SIZE / sizeof(uint32_t)];
+static uint32_t s_fast_buffered;
+static uint32_t s_fast_last_crc;
 static uint8_t s_command[DFU_MAX_CHUNK + 6];
 static uint16_t s_command_length;
 static bool s_rebooting;
@@ -77,6 +83,14 @@ static uint16_t max_chunk(void)
         return 0;
     uint16_t chunk = (s_mtu - 9) & ~3u; /* ATT + opcode/seq + offset */
     return chunk > DFU_MAX_CHUNK ? DFU_MAX_CHUNK : chunk;
+}
+
+static uint16_t max_fast_chunk(void)
+{
+    if (s_mtu <= 7)
+        return 0;
+    uint16_t chunk = (s_mtu - 7) & ~3u; /* ATT + DATA offset */
+    return chunk > DFU_FAST_MAX_CHUNK ? DFU_FAST_MAX_CHUNK : chunk;
 }
 
 static void reply(uint8_t opcode, uint8_t seq, uint8_t status,
@@ -113,6 +127,9 @@ static void reset_transfer(void)
     s_active = false;
     s_received = 0;
     s_erased_until = 0;
+    s_fast_mode = false;
+    s_fast_buffered = 0;
+    s_fast_last_crc = 0;
 }
 
 static void reset_cb(evt_timer_t *timer, void *param)
@@ -126,10 +143,12 @@ static void reset_cb(evt_timer_t *timer, void *param)
 static void schedule_reset(void)
 {
     s_rebooting = true;
-    evt_timer_set(&s_reset_timer, 1000, EVT_TIMER_ONE_SHOT, reset_cb, NULL);
+    /* Allow the final ATT response and notification to reach the client. */
+    evt_timer_set(&s_reset_timer, DFU_REBOOT_DELAY_MS, EVT_TIMER_ONE_SHOT,
+                  reset_cb, NULL);
 }
 
-static uint8_t begin_transfer(const uint8_t *data, uint16_t length)
+static uint8_t begin_transfer(const uint8_t *data, uint16_t length, bool fast)
 {
     if (length != 13 || data[0] != FW_BOARD_ID)
         return STATUS_INVALID;
@@ -146,13 +165,42 @@ static uint8_t begin_transfer(const uint8_t *data, uint16_t length)
         .crc32 = fw_read_u32(data + 9)
     };
     s_active = true;
+    s_fast_mode = fast;
+    if (fast) {
+        /* The SDK DFU uses a 15 ms interval, zero latency and a 5 s timeout. */
+        ob_gap_conn_params_t params = { .conn_intv = 12, .latency_max = 0, .timeout = 500 };
+        ob_gap_conn_param_update(s_conn, &params);
+    }
     led_set_pattern(LED_TRANSFER);
     return STATUS_OK;
 }
 
+static uint8_t program_data(const void *data, uint32_t size)
+{
+    if (s_received == 0) {
+        s_installed_valid = false;
+        if (!fw_flash_erase(FW_META_ADDRESS))
+            goto flash_error;
+    }
+    while (s_erased_until < s_received + size) {
+        if (!fw_flash_erase(FW_APP_ADDRESS + s_erased_until))
+            goto flash_error;
+        s_erased_until += FW_SECTOR_SIZE;
+    }
+
+    if (!fw_flash_write(FW_APP_ADDRESS + s_received, data, size))
+        goto flash_error;
+    s_received += size;
+    return STATUS_OK;
+
+flash_error:
+    reset_transfer();
+    return STATUS_FLASH;
+}
+
 static uint8_t write_chunk(const uint8_t *data, uint16_t length)
 {
-    if (!s_active)
+    if (!s_active || s_fast_mode)
         return STATUS_STATE;
     if (length <= 4 || length - 4 > max_chunk())
         return STATUS_SIZE;
@@ -172,27 +220,74 @@ static uint8_t write_chunk(const uint8_t *data, uint16_t length)
     if (offset != s_received)
         return STATUS_STATE;
 
-    if (s_received == 0) {
-        s_installed_valid = false;
-        if (!fw_flash_erase(FW_META_ADDRESS))
-            goto flash_error;
-    }
-    while (s_erased_until < offset + size) {
-        if (!fw_flash_erase(FW_APP_ADDRESS + s_erased_until))
-            goto flash_error;
-        s_erased_until += FW_SECTOR_SIZE;
-    }
-
     uint32_t aligned[DFU_MAX_CHUNK / 4];
     memcpy(aligned, data + 4, size);
-    if (!fw_flash_write(FW_APP_ADDRESS + offset, aligned, size))
-        goto flash_error;
-    s_received += size;
-    return STATUS_OK;
+    return program_data(aligned, size);
+}
 
-flash_error:
-    reset_transfer();
-    return STATUS_FLASH;
+static uint32_t fast_window_length(void)
+{
+    uint32_t remaining = s_candidate.size - s_received;
+    return remaining < FW_SECTOR_SIZE ? remaining : FW_SECTOR_SIZE;
+}
+
+static void buffer_fast_data(const uint8_t *data, uint16_t length)
+{
+    if (!s_active || !s_fast_mode || s_rebooting || s_command_length ||
+        length <= 4 || length - 4 > max_fast_chunk())
+        return;
+
+    uint32_t offset = fw_read_u32(data);
+    uint32_t size = length - 4;
+    /* Only extend the contiguous window. Missing or repeated packets can be
+       retransmitted, and FLUSH checks the CRC before committing anything. */
+    if (((offset | size) & 3u) || offset != s_received + s_fast_buffered ||
+        size > fast_window_length() - s_fast_buffered)
+        return;
+
+    memcpy((uint8_t *)s_fast_buffer + s_fast_buffered, data + 4, size);
+    s_fast_buffered += size;
+}
+
+static uint8_t flush_fast_window(const uint8_t *data, uint16_t length)
+{
+    if (!s_active || !s_fast_mode)
+        return STATUS_STATE;
+    if (length != 8)
+        return STATUS_INVALID;
+    uint32_t end = fw_read_u32(data);
+    uint32_t crc = fw_read_u32(data + 4);
+
+    /* A retried FLUSH after a lost notification must never erase/write again. */
+    if (s_received && end == s_received && crc == s_fast_last_crc)
+        return STATUS_OK;
+
+    uint32_t size = fast_window_length();
+    if (!size || end != s_received + size)
+        return STATUS_STATE;
+    if (s_fast_buffered != size) {
+        s_fast_buffered = 0;
+        return STATUS_STATE;
+    }
+    if (fw_crc32(s_fast_buffer, size) != crc) {
+        s_fast_buffered = 0;
+        return STATUS_CRC;
+    }
+
+    /* Keep the existing Flash critical sections short: erase once per sector,
+       then program/read back one physical page at a time. */
+    for (uint32_t offset = 0; offset < size;) {
+        uint32_t count = size - offset;
+        if (count > DRV_SF_PAGE_SIZE)
+            count = DRV_SF_PAGE_SIZE;
+        uint8_t status = program_data((uint8_t *)s_fast_buffer + offset, count);
+        if (status != STATUS_OK)
+            return status;
+        offset += count;
+    }
+    s_fast_buffered = 0;
+    s_fast_last_crc = crc;
+    return STATUS_OK;
 }
 
 static uint8_t finish_transfer(void)
@@ -233,7 +328,9 @@ static void handle_command(const uint8_t *packet, uint16_t length)
             status = STATUS_INVALID;
             break;
         }
-        uint8_t flags = s_active ? FW_FLAG_TRANSFER : 0;
+        uint8_t flags = FW_FLAG_FAST_DFU;
+        if (s_active)
+            flags |= FW_FLAG_TRANSFER;
         if (s_installed_valid) {
             flags |= FW_FLAG_IMAGE_VALID;
             if (fw_record_bootable(&s_installed))
@@ -260,13 +357,26 @@ static void handle_command(const uint8_t *packet, uint16_t length)
         out_length = 8;
         break;
     case CMD_DFU_BEGIN:
-        status = begin_transfer(data, size);
+        status = begin_transfer(data, size, false);
         out[0] = max_chunk();
         out[1] = max_chunk() >> 8;
         out_length = status == STATUS_OK ? 2 : 0;
         break;
+    case CMD_DFU_BEGIN_FAST:
+        status = begin_transfer(data, size, true);
+        out[0] = max_fast_chunk();
+        out[1] = max_fast_chunk() >> 8;
+        out[2] = FW_SECTOR_SIZE & 0xFF;
+        out[3] = FW_SECTOR_SIZE >> 8;
+        out_length = status == STATUS_OK ? 4 : 0;
+        break;
     case CMD_DFU_DATA:
         status = write_chunk(data, size);
+        fw_write_u32(out, s_received);
+        out_length = 4;
+        break;
+    case CMD_DFU_FLUSH:
+        status = flush_fast_window(data, size);
         fw_write_u32(out, s_received);
         out_length = 4;
         break;
@@ -320,6 +430,10 @@ static void ble_event(uint16_t id, const omble_evt_t *event)
     case OB_GATTS_EVT_WRITE_REQ: {
         const uint8_t *data = event->gatt.write_req.data;
         uint16_t length = event->gatt.write_req.len;
+        if (event->gatt.write_req.att_hdl == s_handle + 5) {
+            buffer_fast_data(data, length);
+            break;
+        }
         if (event->gatt.write_req.att_hdl != s_handle + 2 || length < 2)
             break;
         if (s_rebooting || s_command_length) {

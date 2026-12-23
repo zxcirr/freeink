@@ -1,27 +1,27 @@
 {
   "schemaVersion": 1,
-  "version": "0.2.1",
-  "versionCode": 201,
+  "version": "0.2.2",
+  "versionCode": 202,
   "bootProtocol": 1,
   "appAddress": 4407296,
   "boards": {
     "ZKC21V": {
       "boardId": 21,
-      "url": "v0.2.1/freeink_ZKC21V_app.bin",
-      "size": 154112,
-      "crc32": 3434038624,
-      "sha256": "189ac5bf1abfb97b896a60b6bff33a32bcdccf453838a70a0da6dff9fe90e37a",
+      "url": "v0.2.2/freeink_ZKC21V_app.bin",
+      "size": 154560,
+      "crc32": 2161158107,
+      "sha256": "930e56dc2d2a27776dffa94748d021e6f77933a96a643d30da17d19f3d7e7754",
       "installUrl": "freeink_ZKC21V_install.bin",
-      "installSha256": "0ea673c0031279a5d843ab0686d308b3e7c9e024ad0475ef9fe220e0652b67ed"
+      "installSha256": "0d7c23f6a41e8222e6b28d77cff8b7ce506ea149717e0e7c8ae9e4dc0069ec29"
     },
     "ZKC42V": {
       "boardId": 42,
-      "url": "v0.2.1/freeink_ZKC42V_app.bin",
-      "size": 153504,
-      "crc32": 4086701240,
-      "sha256": "979c393916a1877a5d59b04163dfd53daa6558158f51273b89ca5371e3fb8029",
+      "url": "v0.2.2/freeink_ZKC42V_app.bin",
+      "size": 153984,
+      "crc32": 386458742,
+      "sha256": "7d851d967b9b2331a4eff21853e1574587284d0157115c89ad1c1b78998a23ee",
       "installUrl": "freeink_ZKC42V_install.bin",
-      "installSha256": "19f0731718ffdf1860df8c3614a7411c7b4897e2bd018244b6471cdaffb00b08"
+      "installSha256": "ef72b44d656a389fed3adee963323d28deb3f711028bf8a9f5e79343fb541387"
     }
   }
 }

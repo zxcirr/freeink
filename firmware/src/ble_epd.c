@@ -16,6 +16,7 @@
  *   0x03 COMMIT crc32 u32 -> 0x83 status; later 0xE2 display done
  *   0x04 ABORT  -> 0x84 status
  *   0x05 CLEAR  -> 0x85 status; later 0xE2 done
+ *   0x06 PROGRESS -> 0x86 status, received u32; enables burst DATA writes
  *
  * Image format 2 = two 1bpp planes:
  *   plane 0: 1 = white, 0 = black
@@ -43,6 +44,7 @@
 #define CMD_COMMIT      0x03
 #define CMD_ABORT       0x04
 #define CMD_CLEAR       0x05
+#define CMD_PROGRESS    0x06
 #define EVT_DONE        0xE2
 #define EVT_ERROR       0xE6
 
@@ -68,6 +70,8 @@ static const ob_gatt_serv_t serv = {
 static uint16_t s_start_handle;
 static uint8_t s_conn_idx = INVALID_CONN;
 static uint16_t s_mtu = 23;
+static ob_gap_conn_params_t s_normal_params;
+static bool s_fast_connection;
 
 static uint8_t s_image[EPD_IMAGE_BYTES];
 static uint32_t s_expected;
@@ -165,6 +169,13 @@ static void reset_transfer(void)
     s_height = 0;
     s_format = 0;
     s_transfer_active = 0;
+}
+
+static void restore_connection_params(void)
+{
+    if (s_fast_connection && s_conn_idx != INVALID_CONN &&
+        ob_gap_conn_param_update(s_conn_idx, &s_normal_params) == 0)
+        s_fast_connection = false;
 }
 
 static void adv_start(void)
@@ -352,12 +363,14 @@ static void handle_command(const uint8_t *data, uint16_t len)
         s_pending = 1;
         led_set_pattern(LED_DISPLAY);
         reply(opcode, seq, STATUS_OK, NULL, 0);
+        restore_connection_params();
         break;
     }
     case CMD_ABORT:
         reset_transfer();
         led_set_pattern(LED_CONNECTED);
         reply(opcode, seq, STATUS_OK, NULL, 0);
+        restore_connection_params();
         break;
     case CMD_CLEAR:
         reset_transfer();
@@ -365,7 +378,26 @@ static void handle_command(const uint8_t *data, uint16_t len)
         s_pending = 2;
         led_set_pattern(LED_DISPLAY);
         reply(opcode, seq, STATUS_OK, NULL, 0);
+        restore_connection_params();
         break;
+    case CMD_PROGRESS: {
+        if (plen) {
+            reply(opcode, seq, STATUS_INVALID, NULL, 0);
+            break;
+        }
+        if (!s_transfer_active) {
+            reply(opcode, seq, STATUS_STATE, NULL, 0);
+            break;
+        }
+        if (!s_fast_connection) {
+            ob_gap_conn_params_t params = { .conn_intv = 12, .latency_max = 0, .timeout = 500 };
+            s_fast_connection = ob_gap_conn_param_update(s_conn_idx, &params) == 0;
+        }
+        uint8_t out[4];
+        fw_write_u32(out, s_received);
+        reply(opcode, seq, STATUS_OK, out, sizeof(out));
+        break;
+    }
     default:
         reply(opcode, seq, STATUS_INVALID, NULL, 0);
         break;
@@ -393,6 +425,8 @@ static void ble_event_cb(uint16_t evt_id, const omble_evt_t *evt)
     switch (evt_id) {
     case OB_GAP_EVT_CONNECTED:
         s_conn_idx = evt->gap.conn_idx;
+        s_normal_params = evt->gap.connected.conn_params;
+        s_fast_connection = false;
         s_adv_active = 0;
         s_mtu = 23;
         reset_transfer();
@@ -405,6 +439,7 @@ static void ble_event_cb(uint16_t evt_id, const omble_evt_t *evt)
 
     case OB_GAP_EVT_DISCONNECTED:
         s_conn_idx = INVALID_CONN;
+        s_fast_connection = false;
         reset_transfer();
         led_set_connected(0);
 #if NFC_WAKE_ENABLE
@@ -417,6 +452,12 @@ static void ble_event_cb(uint16_t evt_id, const omble_evt_t *evt)
 #else
         adv_start();
 #endif
+        break;
+
+    case OB_GAP_EVT_CONN_PARAMS_UPDATE:
+        /* A fast parameter request may still have been pending at COMMIT. */
+        if (!s_transfer_active)
+            restore_connection_params();
         break;
 
     case OB_GAP_EVT_ADV_STATE_CHANGED:

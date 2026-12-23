@@ -34,6 +34,7 @@ from pathlib import Path
 
 try:
     from bleak import BleakClient, BleakScanner
+    from bleak.exc import BleakError
 except ImportError:
     print("Missing dependency: pip install -r requirements.txt", file=sys.stderr)
     raise
@@ -55,6 +56,7 @@ CMD_BEGIN = 0x02
 CMD_COMMIT = 0x03
 CMD_ABORT = 0x04
 CMD_CLEAR = 0x05
+CMD_PROGRESS = 0x06
 
 EVT_DONE = 0xE2
 EVT_ERROR = 0xE6
@@ -70,7 +72,9 @@ STATUS_NAMES = {
 
 
 class DeviceError(RuntimeError):
-    pass
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 def make_client(address: str) -> BleakClient:
@@ -173,7 +177,7 @@ class EpdClient:
             if len(data) >= 3 and data[0] == (opcode | 0x80) and data[1] == seq:
                 if data[2] != 0:
                     name = STATUS_NAMES.get(data[2], f"0x{data[2]:02X}")
-                    raise DeviceError(f"device rejected 0x{opcode:02X}: {name}")
+                    raise DeviceError(f"device rejected 0x{opcode:02X}: {name}", data[2])
                 return data
 
     async def command(self, opcode: int, payload: bytes = b"", timeout: float = 15.0) -> bytes:
@@ -207,6 +211,12 @@ class EpdClient:
         await self._wait_response(CMD_CLEAR, seq, 10.0)
         await self._wait_done(seq, timeout)
 
+    async def image_progress(self, timeout: float = 15.0) -> int:
+        reply = await self.command(CMD_PROGRESS, timeout=timeout)
+        if len(reply) != 7:
+            raise DeviceError("invalid image progress response")
+        return struct.unpack_from("<I", reply, 3)[0]
+
     async def upload(self, payload: bytes, timeout: float = 120.0) -> None:
         info = await self.info()
         fmt = info["format"]
@@ -232,18 +242,66 @@ class EpdClient:
         max_chunk = max(1, min(240, max_chunk))
         print(f"Uploading {total} bytes, chunk={max_chunk}, crc=0x{crc:08X}")
 
+        data_char = self.client.services.get_characteristic(self.data_uuid)
+        fast = False
+        if data_char and "write-without-response" in data_char.properties:
+            fast_chunk = min(max_chunk, data_char.max_write_without_response_size - 4)
+            if fast_chunk > 0:
+                try:
+                    if await self.image_progress(timeout=3.0) != 0:
+                        raise DeviceError("nonzero image offset after BEGIN")
+                    fast = True
+                    max_chunk = fast_chunk
+                except DeviceError as exc:
+                    if exc.status != 0x01:
+                        raise
+                except asyncio.TimeoutError:
+                    if not self.client.is_connected:
+                        raise
+                if fast:
+                    print(f"Using burst DATA writes, chunk={max_chunk}")
+
+        started = asyncio.get_running_loop().time()
         sent = 0
         next_report = 10
+        stalled_windows = 0
         while sent < total:
-            chunk = payload[sent : sent + max_chunk]
-            packet = struct.pack("<I", sent) + chunk
-            await self.client.write_gatt_char(self.data_uuid, packet, response=True)
-            sent += len(chunk)
+            if fast:
+                window_end = min(sent + 4096, total)
+                try:
+                    for offset in range(sent, window_end, max_chunk):
+                        chunk = payload[offset : min(offset + max_chunk, window_end)]
+                        packet = struct.pack("<I", offset) + chunk
+                        await self.client.write_gatt_char(self.data_uuid, packet, response=False)
+                except (BleakError, OSError):
+                    if not self.client.is_connected:
+                        raise
+                    print("Burst write failed, switching to acknowledged writes")
+                    fast = False
+
+                received = await self.image_progress()
+                if not sent <= received <= window_end:
+                    raise DeviceError("invalid cumulative image offset")
+                if received == sent:
+                    stalled_windows += 1
+                    if stalled_windows >= 3:
+                        fast = False
+                        print("Burst writes made no progress, switching to acknowledged writes")
+                else:
+                    stalled_windows = 0
+                sent = received
+            else:
+                chunk = payload[sent : sent + max_chunk]
+                packet = struct.pack("<I", sent) + chunk
+                await self.client.write_gatt_char(self.data_uuid, packet, response=True)
+                sent += len(chunk)
             pct = sent * 100 // total
             if pct >= next_report:
                 print(f"  {pct}% ({sent}/{total})")
                 next_report += 10
 
+        elapsed = asyncio.get_running_loop().time() - started
+        print(f"Image data sent in {elapsed:.1f}s ({total / max(elapsed, 0.001):.0f} B/s)")
         seq = self._next_seq()
         await self.client.write_gatt_char(
             self.cmd_uuid, bytes((CMD_COMMIT, seq)) + struct.pack("<I", crc), response=True
