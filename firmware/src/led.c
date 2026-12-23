@@ -1,6 +1,6 @@
 /*
  * RGB status LED for boards with BOARD_HAS_RGB_LED = 1 (ZKC21V).
- * On boards without a fitted LED (ZKC42V) every function is a no-op.
+ * Boards without a fitted LED (ZKC42V) use inline no-ops from led.h.
  *
  * Pins from the InkTag board configs:
  *   red   GPIO4
@@ -15,14 +15,7 @@
 #include "board.h"
 #include "led.h"
 
-#if !BOARD_HAS_RGB_LED
-
-void led_init(void) {}
-void led_set_pattern(led_pattern_t pattern) { (void)pattern; }
-void led_set_connected(int connected) { (void)connected; }
-void led_task(void) {}
-
-#else
+#if BOARD_HAS_RGB_LED
 
 static const pin_config_t led_pin_config[] = {
     {PAD_LED_R, {PINMUX_PAD4_GPIO_MODE_CFG},  PMU_PIN_MODE_PP, PMU_PIN_DRIVER_CURRENT_NORMAL},

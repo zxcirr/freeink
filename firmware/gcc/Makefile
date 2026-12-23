@@ -46,9 +46,11 @@ CUR_ROMLIB_DIR = $(ROOT_DIR)hal/device/om6626/rom_lib/current/
 ifeq ($(BOARD),ZKC21V)
 BOARD_DEFINE = BOARD_ZKC21V
 EPD_SRC = $(ROOT_DIR)$(PRJ_REL)/epd_ssd1680.c
+LED_SRC = $(ROOT_DIR)$(PRJ_REL)/led.c
 else
 BOARD_DEFINE = BOARD_ZKC42V
 EPD_SRC = $(ROOT_DIR)$(PRJ_REL)/epd_jd79668.c
+LED_SRC =
 endif
 
 DEFINES = CONFIG_OM6626A=1 CONFIG_LIB_PRESET_BLE_1PERIPHERAL CONFIG_AUTOCONF_PRESET _start=main $(BOARD_DEFINE)=1
@@ -123,7 +125,7 @@ SOURCES = \
     $(ROOT_DIR)hal/device/om6626/system.c \
     $(ROOT_DIR)$(PRJ_REL)/main.c \
     $(ROOT_DIR)$(PRJ_REL)/board.c \
-    $(ROOT_DIR)$(PRJ_REL)/led.c \
+    $(LED_SRC) \
     $(ROOT_DIR)$(PRJ_REL)/ble_epd.c \
     $(ROOT_DIR)$(PRJ_REL)/nfc_ndef.c \
     $(EPD_SRC)

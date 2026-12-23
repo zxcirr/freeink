@@ -1,25 +1,37 @@
 ############################################################################################
 # FreeInk bootloader v0 — runs at 0x404000, 64 KB budget.
 #   export PATH=/path/to/xpack-arm-none-eabi-.../bin:$PATH
-#   make -j4
+#   make BOARD=ZKC21V -j4
+#   make BOARD=ZKC42V -j4
 # Relies on the SDK symlink created by the app Makefile
 # (OM6626-sdk/projects/freeink -> <repo>/firmware).  Build the app once first,
 # or create it yourself:  ln -sfn <repo>/firmware <sdk>/projects/freeink
 ############################################################################################
+BOARD ?= ZKC21V
+
+# Keep the existing ZKC21V artifact name for flash_21v_ab.jlink.
+ifeq ($(BOARD),ZKC21V)
 PROJECT = freeink_boot
+BOARD_DEFINE = BOARD_ZKC21V
+else ifeq ($(BOARD),ZKC42V)
+PROJECT = freeink_boot_ZKC42V
+BOARD_DEFINE = BOARD_ZKC42V
+else
+$(error Unsupported BOARD "$(BOARD)")
+endif
 
 BUILD_DIR = ../build
 $(shell mkdir -p $(BUILD_DIR))
 SDK_ROOT ?= ../../../sdk
 ROOT_DIR = $(SDK_ROOT)/
 CUR_ROMLIB_DIR = $(ROOT_DIR)hal/device/om6626/rom_lib/current/
-TARGET = $(BUILD_DIR)/freeink_boot
+TARGET = $(BUILD_DIR)/$(PROJECT)
 
 # boot occupies 0x404000..0x413FFF only
-LINKER_SCRIPT_GEN = $(BUILD_DIR)/linker_boot.ld
+LINKER_SCRIPT_GEN = $(BUILD_DIR)/linker_$(PROJECT).ld
 $(shell sed -e 's/ORIGIN = 0x00404000, LENGTH = 1012K/ORIGIN = 0x00404000, LENGTH = 64K/' $(ROOT_DIR)hal/device/om6626/rom_lib/current/GCC/linker_flash.ld > $(LINKER_SCRIPT_GEN))
 
-DEFINES = CONFIG_OM6626A=1 CONFIG_LIB_PRESET_BLE_1PERIPHERAL CONFIG_AUTOCONF_PRESET _start=main
+DEFINES = CONFIG_OM6626A=1 CONFIG_LIB_PRESET_BLE_1PERIPHERAL CONFIG_AUTOCONF_PRESET _start=main $(BOARD_DEFINE)=1
 
 CONFIG_OPTIMIZATION_LEVEL = 4
 CONFIG_LIB_GENERATE = n

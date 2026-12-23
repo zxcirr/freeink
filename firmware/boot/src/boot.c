@@ -9,15 +9,15 @@
  *   0x4F0000  NVDS
  *
  * v0 behaviour: validate slot A, then slot B (vector-table sanity), jump
- * to the first one that looks alive; if neither does, blink red fast as a
- * rescue signal.  BLE DFU and the swap record arrive in v1 — v0 exists to
- * prove the relocation chain (boot -> moved app) end-to-end.
+ * to the first one that looks alive; if neither does, wait for reset and
+ * blink red fast on boards with an LED.  BLE DFU and the swap record arrive
+ * in v1 — v0 exists to prove the relocation chain (boot -> moved app)
+ * end-to-end.
  */
 
 #include "om.h"
 #include "om_driver.h"
-
-#define PAD_LED_R 4   /* RGB LED red, active low (ZKC21V) */
+#include "../../src/board.h"
 
 #define SLOT_A_ADDR     0x414000u
 #define SLOT_A_SIZE     0x30000u      /* 192K */
@@ -54,20 +54,26 @@ static void jump_to(uint32_t base)
     ((void (*)(void))rst)();
 }
 
-static void rescue_blink(void)
+static void rescue_wait(void)
 {
+#if BOARD_HAS_RGB_LED
     pin_config_t pc = { PAD_LED_R, {PINMUX_PAD4_GPIO_MODE_CFG},
                         PMU_PIN_MODE_PP, PMU_PIN_DRIVER_CURRENT_NORMAL };
     gpio_config_t gc = { OM_GPIO0, PAD_LED_R, GPIO_DIR_OUTPUT,
                          GPIO_LEVEL_HIGH, GPIO_TRIG_NONE };
     drv_pin_init(&pc, 1);
     drv_gpio_init(&gc, 1);
+#endif
 
     while (1) {
+#if BOARD_HAS_RGB_LED
         drv_gpio_write(OM_GPIO0, GPIO_MASK(PAD_LED_R), GPIO_LEVEL_LOW);
         DRV_DELAY_MS(80);
         drv_gpio_write(OM_GPIO0, GPIO_MASK(PAD_LED_R), GPIO_LEVEL_HIGH);
         DRV_DELAY_MS(80);
+#else
+        __WFI();
+#endif
     }
 }
 
@@ -83,6 +89,6 @@ int main(void)
         jump_to(SLOT_B_ADDR);
     }
 
-    rescue_blink();
+    rescue_wait();
     return 0;
 }

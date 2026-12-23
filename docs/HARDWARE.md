@@ -90,10 +90,16 @@ NFC 引脚（ZKC42VM-NA / ZKC21V-N 实机出厂记录 `0x4A7100` 确认，芯片
 ```
 
 boot v0 依次检查 A、B 槽的向量表（栈指针、复位向量、非空白条目），跳进第一个像样的槽；
-两个都坏则红灯快闪呼救。BLE DFU 与换槽记录留给 v1。
+两个槽都无效时，ZKC21V 红灯快闪，ZKC42V 等待复位。BLE DFU 与换槽记录留给 v1。
 
-尺寸账：槽上限 155,648 B，当前 2.1 bin 155,104 B（余 544 B）、4.2 bin 154,624 B（余 1,024 B）。
-单镜像再塞功能就爆槽，出路就是双槽布局——boot → 重定位 app 的迁移链路已经打通。
+使用 ARM GNU Toolchain 14.2.Rel1 和默认 PM/NFC 配置实测，两个槽分别编译的 App 大小与单镜像一致。
+
+| 板型 | App bin | 单镜像剩余（155,648 B） | 每个 A/B 槽剩余（196,608 B） |
+|---|---:|---:|---:|
+| ZKC21V | 152,992 B | 2,656 B | 43,616 B |
+| ZKC42V | 152,384 B | 3,264 B | 44,224 B |
+
+单镜像余量较小，OTA 适合采用双槽布局。Boot v0 的启动校验仍有缺陷，见 [OTA.md](OTA.md)。
 
 ## 4. 构建
 
@@ -117,7 +123,13 @@ make BOARD=ZKC42V -j4     # → firmware/build/freeink_ZKC42V.bin
 | `EPDDBG=1` | DONE 通知多带 12 字节调试尾巴（等 BUSY 超时位图、耗时、BUSY 电平、SPI 错误计数） |
 | `SDK_ROOT=…` | 默认用仓库内 `sdk/`（BSD-3，出处见 `sdk/NOTICE`）；也可指向完整官方 SDK（OnMicro/OM6626_SDK） |
 
-bootloader 单独构建：`cd firmware/boot/gcc && make -j4`，产物在 `firmware/boot/build/freeink_boot.bin`。
+bootloader 在 `firmware/boot/gcc` 中单独构建。默认板型为 ZKC21V。
+
+| 命令 | 产物（`firmware/boot/build/` 下） |
+|---|---|
+| `make BOARD=ZKC21V -j4` | `freeink_boot.bin` |
+| `make BOARD=ZKC42V -j4` | `freeink_boot_ZKC42V.bin`（无 LED 代码） |
+
 `flash_21v_ab.bat` 按 `firmware/build/freeink_boot.bin` 取文件，用前拷过去。
 
 参考边界：EPD-nRF5（GPL-3.0）只作资料查阅，其代码不能进闭源固件。
