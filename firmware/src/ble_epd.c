@@ -292,7 +292,7 @@ static void handle_command(const uint8_t *data, uint16_t len)
         } else {
             s_boot_reset_pending = true;
             reply(opcode, seq, STATUS_OK, NULL, 0);
-            evt_timer_set(&s_boot_reset_timer, 1000, EVT_TIMER_ONE_SHOT,
+            evt_timer_set(&s_boot_reset_timer, FW_REBOOT_DELAY_MS, EVT_TIMER_ONE_SHOT,
                           boot_reset_cb, NULL);
         }
         break;

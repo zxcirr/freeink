@@ -1,10 +1,8 @@
 # Boot + App 蓝牙固件更新
 
-从固件 v0.2.0 开始，设备使用独立的 Bootloader 和一个 App 镜像。正常启动时 Boot 校验 App 后直接跳转。Android 请求升级时，App 持久化升级标记并重启到 Boot，后续 BLE 传输和 Flash 擦写均由 Boot 处理。
+当前固件版本为 v0.2.3，采用独立的 Bootloader 和一个 App 镜像。正常启动时 Boot 校验 App 后直接跳转。客户端请求升级时，App 持久化升级标记并重启到 Boot，后续 BLE 传输和 Flash 擦写均由 Boot 处理。
 
-v0.2.1 修复了实际 ZKC42V 测试中 Flash 擦除期间蓝牙中断触发的 HardFault。擦除和写入由 SDK 临界区保护，Flash 操作完成后恢复中断。Boot 恢复模式独立初始化 DCDC 和 32 kHz RC 时钟。已经安装 v0.2.0 Bootloader 的设备需要使用 v0.2.1 安装包重新进行一次 J-Link 安装，随后使用相同的 BLE 升级协议 v1。
-
-v0.2.2 增加高速 OTA 扩展，使用 DATA 特征的 Write Without Response 连续接收一扇区数据，再累计确认实际写入的字节数。安装旧版 Bootloader 的设备需要通过 J-Link 安装新版组合包才能启用高速模式。
+Boot 支持逐块确认及高速窗口传输，擦除、写入和 DMA 回读均由 SDK 临界区保护。Boot 恢复模式独立初始化 DCDC 和 32 kHz RC 时钟。首次安装或更新 Bootloader 使用对应板型的完整 J-Link 组合包。BLE OTA 更新 App 镜像。
 
 ## Flash 布局
 
@@ -56,15 +54,15 @@ CMD 写入     [opcode u8, seq u8, payload...]
 CMD Notify  [opcode | 0x80, seq u8, status u8, payload...]
 ```
 
-客户端先启用 CMD Notify，再逐条写入 CMD（Write With Response）并等待同 opcode、seq 的 Notify。固件块也通过 CMD 传输，从而获得每块实际写入 Flash 后的确认。
+客户端先启用 CMD Notify，再逐条写入 CMD（Write With Response）并等待同 opcode、seq 的 Notify。逐块确认模式通过 CMD 发送固件，使用 DFU_DATA 通知确认实际写入 Flash 的位置。高速模式通过 DATA 连续发送，并使用 DFU_FLUSH 累计确认。
 
 | Opcode | 命令 | 可用模式 | 请求 Payload | 成功响应 Payload |
 |---|---|---|---|---|
 | `0x10` | FW_INFO | App / Boot | 空 | 14 字节状态，见下表 |
-| `0x11` | ENTER_BOOT | App | 空 | 空，约 1 秒后重启 |
+| `0x11` | ENTER_BOOT | App | 空 | 空，约 6 秒后重启 |
 | `0x12` | DFU_BEGIN | Boot | `boardId u8, versionCode u32, size u32, crc32 u32` | `maxChunk u16` |
 | `0x13` | DFU_DATA | Boot | `offset u32, imageBytes...` | `nextOffset u32` |
-| `0x14` | DFU_END | Boot | 空 | 空，v0.2.2 约 6 秒后重启 |
+| `0x14` | DFU_END | Boot | 空 | 空，约 6 秒后重启 |
 | `0x15` | DFU_ABORT | Boot | 空 | `reboot u8`，1 表示返回可启动 App，0 表示留在 Boot |
 | `0x16` | DFU_BEGIN_FAST | Boot | 与 DFU_BEGIN 相同 | `maxChunk u16, windowSize u16` |
 | `0x17` | DFU_FLUSH | Boot | `endOffset u32, windowCRC32 u32` | `nextOffset u32` |
@@ -80,6 +78,8 @@ CMD Notify  [opcode | 0x80, seq u8, status u8, payload...]
 | 4 | u32 | 已安装 App 的 versionCode，Boot 无有效镜像时为 0 |
 | 8 | u16 | 可发送的最大 DFU 数据字节数，App 模式为 0 |
 | 10 | u32 | App 镜像最大字节数（270336） |
+
+Android 在启用清屏、传图等功能前应先发送 `FW_INFO`。当 mode 为 1 时，界面应显示固件恢复模式并允许下载、更新固件。此时兼容用的图片 `INFO (0x01)` 仍返回面板尺寸，但 maxChunk 为 0，图片 BEGIN (0x02) 会返回 STATE (0x05)。当有效镜像及可启动标志同时为 1 时，可以通过 DFU_ABORT 返回现有 App，否则需要重新写入完整 App。连接旧版固件时，只有明确不支持 FW_INFO 且图片 INFO 返回有效的非零 maxChunk，才走旧版传图流程。
 
 ### 状态码
 
@@ -104,7 +104,7 @@ CMD Notify  [opcode | 0x80, seq u8, status u8, payload...]
 3. 当前窗口发送完毕后，通过 CMD 发送 `DFU_FLUSH`，携带该窗口的末尾 offset 和 IEEE/zlib CRC32。最后一个窗口的长度为镜像剩余字节数，其他窗口均为 4096 字节。
 4. Boot 核对连续接收长度和窗口 CRC，再擦除对应扇区、逐页写入和回读。收到 `DFU_FLUSH` 的 OK 及 `nextOffset` 后才发送下一窗口。
 5. 如果 `DFU_FLUSH` 返回 STATE 或 CRC 且 nextOffset 仍是当前窗口起点，从该 offset 重发完整窗口。相同的已提交 FLUSH 可以重试，Boot 会返回相同的 nextOffset。Flash 错误或断开连接后，使用 BEGIN 从 0 重新开始。
-6. 所有窗口提交后发送原有 `DFU_END`，设备仍执行完整镜像 CRC32、板型、版本和向量表校验。
+6. 所有窗口提交后发送 `DFU_END`，设备执行完整镜像 CRC32、板型、版本和向量表校验。
 
 高速 DATA 不逐包返回 Notify。客户端使用 FLUSH 的累计确认进行流控。
 
@@ -114,11 +114,11 @@ CMD Notify  [opcode | 0x80, seq u8, status u8, payload...]
 2. 下载相应板型的 App 镜像并完成文件校验。
 3. App 模式发送 `ENTER_BOOT`，收到 OK 后等待断开，重新扫描并连接同一个 BLE 地址。Boot 的完整广播名为原设备名加 `-BL`（例如 `ZKC42V-7E4C-BL`）。
 4. 在 Boot 中启用 CMD Notify，查询 `FW_INFO`，确认模式、板型和版本协议。
-5. 发送 `DFU_BEGIN`，使用返回的 maxChunk 从 offset 0 开始分包发送 `DFU_DATA`，每次等待 Notify 中的 nextOffset。推荐 BEGIN/DATA 至少等待 10 秒，END 至少等待 30 秒。
+5. 根据 Boot 的 flags bit3 选择高速 OTA 或逐块确认模式。从 offset 0 开始，按所选模式返回的 maxChunk 和累计 offset 发送镜像。推荐 BEGIN / DATA / FLUSH 至少等待 10 秒，END 至少等待 30 秒。
 6. 全部数据传完后发送 `DFU_END`。Boot 回读完整镜像，验证 CRC32、板型、版本、链接地址和复位向量，写入有效描述记录并清除升级请求。
-7. 等待重启，使用相同 BLE 地址扫描 App 广播。App 保留原有 5 秒启动缓冲，客户端应给重连留出至少 30 秒。再次查询 `FW_INFO` 验证新版本。
+7. 等待重启，使用相同 BLE 地址扫描 App 广播。App 默认启动缓冲为 5 秒，客户端应给重连留出至少 30 秒。再次查询 `FW_INFO` 验证新版本。
 
-升级过程中应保持 BLE 连接，Android 暂停空闲自动断开。设备在 Boot 模式中持续广播，断开连接后可以重新连接并从 BEGIN、offset 0 重试。发出 END 后若重启导致系统的 GATT 写入操作提前结束，应先重新连接并通过 FW_INFO 判断运行模式、版本和启动确认状态。v0.2.2 为最终响应保留约 6 秒的重启缓冲。
+升级过程中应保持 BLE 连接，Android 暂停空闲自动断开。设备在 Boot 模式中持续广播，断开连接后可以重新连接并从 BEGIN、offset 0 重试。发出 END 后若重启导致系统的 GATT 写入操作提前结束，应先重新连接并通过 FW_INFO 判断运行模式、版本和启动确认状态。ENTER_BOOT 和 DFU_END 均预留约 6 秒的重启缓冲。
 
 ## 掉电及启动恢复
 
@@ -140,19 +140,18 @@ python3 firmware/tools/release.py release -j4
 
 首次安装使用 `*_install.bin`，可通过 `tools/win/flash_21v.bat` / `flash_42v.bat` 完成。若要恢复原厂布局，使用首次安装前的完整可读 Flash 备份。
 
-## 实机验证记录
+## 当前验证状态
 
-2026-12-23 使用 WSL2 ARM GNU Toolchain 14.2、J-Link V7.88j 和 Windows BLE 测试 ZKC42V。
+两款板型均通过构建、发布包校验及模拟 Flash 协议测试。
 
-- 首次安装包烧录及回读校验通过，Boot→App 跳转、App 版本查询和 `ENTER_BOOT` 通过。
-- v0.2.0 在第一块固件数据的扇区擦除阶段触发 HardFault。v0.2.1 使用临界区保护后，首次擦写和逐块回读通过。
-- 实机通过错误板型拒绝、重复分包确认、非顺序 offset 拒绝，以及部分写入后断开连接并重新进入 Boot 的验证。
-- 一次完整镜像测试在写入 33,276 / 153,504 字节时被测试总时限终止，已确认该部分的实际 Flash 写入应答正常。Windows 后续出现间歇性扫描及 GATT 连接失败，整包提交及升级后启动验证仍需完成。
-- 测试结束后重新安装正式 v0.2.1 组合固件，J-Link 回读与安装包一致。`0x478000–0x4EFFFF` 和 `0x4F2000–0x4FFFFF` 与测试前备份逐字节一致。
-- 两款板型均通过编译、发布包验证和模拟 Flash 测试，ZKC21V 尚未进行实机 OTA。
+| ZKC42V v0.2.3 实测项目 | 结果 |
+|---|---|
+| 组合包安装及回读 | 通过 |
+| 带响应及高速图片传输、刷屏完成通知、清屏 | 通过 |
+| 完整高速 OTA（同版本整镜像重刷） | 通过，154,016 B 数据传输 169.66 秒 |
+| 升级后 App 版本和启动确认 | 通过 |
+| App、Boot 及原厂保留区回读 | 通过，镜像及保留区逐字节一致 |
 
-### v0.2.2 高速测试
+测试环境为 Windows BLE 和 J-Link。ZKC21V 的实机 OTA 验证待完成。
 
-- ZKC42V 在 MTU 247 下使用 240 字节 DATA、4096 字节窗口，实机累计确认全部 153,984 字节写入，耗时 147.08 秒，平均约 1,047 B/s。每个窗口 DATA 的主机提交时间约 16–47 ms，CMD 写入等待仍为主要开销。
-- 测试中的 DFU_END 在 Windows 写入操作返回前断开。后续 NFC 唤醒、BLE 扫描和 SWD 回读未能建立可用连接，实际镜像提交及新版启动仍待确认。Boot 最终响应的重启缓冲已调整为 6 秒。
-- 两款板型均通过高速窗口 CRC、缺包重试、重复 FLUSH、断线恢复、末尾窗口、Flash 错误和旧协议的模拟测试。图片高速发送、丢包回退及旧版兼容通过 Python 模拟测试，图片实机测速待完成。
+历史版本和详细测试记录见 [history/OTA.md](history/OTA.md)。

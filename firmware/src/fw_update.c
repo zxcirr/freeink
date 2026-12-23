@@ -30,7 +30,11 @@ static bool flash_range_valid(uint32_t address, uint32_t length)
 
 static void flash_read(uint32_t address, void *data, uint32_t length)
 {
+    /* The ROM Flash read path also uses the XIP controller. A radio IRQ
+       during DMA readback can fetch invalid instructions or vectors. */
+    OM_CRITICAL_BEGIN();
     drv_sfs_read(address - FW_FLASH_BASE, data, length);
+    OM_CRITICAL_END();
 }
 
 bool fw_flash_erase(uint32_t address)

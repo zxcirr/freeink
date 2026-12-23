@@ -35,7 +35,7 @@ Status:
 0x06 FLASH (firmware update)
 ```
 
-Firmware v0.2.0 also supports the Bootloader update commands `0x10–0x15`.
+Firmware update commands use opcodes `0x10–0x17`.
 See [OTA.md](OTA.md) for the firmware transfer protocol and release manifest.
 
 ## Commands
@@ -51,6 +51,10 @@ No payload. Reply:
 
 `format = 2` means two 1bpp planes (BWR). `max_chunk` is the maximum number of
 image bytes per DATA write (the DATA payload is `4 + max_chunk` bytes).
+On Bootloader firmware, INFO still returns panel dimensions but sets
+`max_chunk` to zero. After connecting, clients should query `FW_INFO (0x10)`
+to distinguish the application from firmware recovery mode. Disable image
+and clear operations in recovery mode. See [OTA.md](OTA.md) for recovery.
 
 ### 0x02 BEGIN
 
@@ -101,7 +105,7 @@ No payload. Reply `[0x84, seq, 0]`.
 
 No payload. Reply `[0x85, seq, 0]`, then `[0xE2, seq, 0]` after the clear.
 
-### 0x06 PROGRESS (firmware v0.2.2)
+### 0x06 PROGRESS
 
 No payload. During an active image transfer, reply:
 
@@ -137,8 +141,8 @@ The host quantizes RGB to BWR, packs the two planes, computes CRC-32 over
 ## Example
 
 ```text
-CMD  01 01                         -> 81 01 00 01 90 01 FA 00 02 F0 00
-CMD  02 02 90 01 FA 00 02 30 75 00 00 <crc32> -> 82 02 00 F0 00
+CMD  01 01                         -> 81 01 00 01 90 01 2C 01 02 F0 00
+CMD  02 02 90 01 2C 01 02 30 75 00 00 <crc32> -> 82 02 00 F0 00
 DATA 00 00 00 00 <240 bytes>
 DATA F0 00 00 00 <240 bytes>
 ...
@@ -149,13 +153,14 @@ CMD  03 03 <crc32>                 -> 83 03 00
 ## NFC auto-launch NDEF contract
 
 Boards with NFC (e.g. ZKC42VM-NA, ZKC21V-N) stay in `ULTRA_DEEP_SLEEP` with BLE
-off until an NFC RF field pulls `GPIO2` low (~120 ms), which wakes OM6626 for a
-2-minute BLE window (reset to a full 2 minutes after each BLE disconnect).
+off until an NFC RF field pulls `GPIO2` low (~120 ms). The application
+starts BLE after a default 5-second startup grace period and advertises
+for 30 seconds. After a normal App disconnect it returns to ultra-deep sleep.
+Bootloader recovery mode advertises continuously.
 
-On standalone cold power-on (`C_DEBUGEN == 0`, no SWD attached), `nfc_ndef.c`
-automatically provisions a 2-record NDEF message into the onboard Type 2 NFC
-EEPROM (blocks 1..7 only; Block 0 UID/lock/CC is strictly read-only) so every
-board advertises its own unique BLE address directly over NFC:
+The Android app or an NFC tool provisions the onboard Type 2 NFC EEPROM
+with a 2-record NDEF message. Automatic I²C provisioning is disabled by
+default (`NFC_AUTO_WRITE_NDEF=0`). The NDEF records are:
 
 - **Record 1 (Well-Known URI, `TNF=0x01`, type `U`)**:
   `freeink://tag?v=1&addr=<UNIQUE_BLE_MAC>&name=ZKC42V-XXXX&w=400&h=300`
@@ -168,5 +173,5 @@ board advertises its own unique BLE address directly over NFC:
 The primary BLE advertising packet carries the Shortened Local Name and 128-bit
 Service UUID (29 bytes, 50 ms interval) so Android locates the woken tag within
 ~1 s, while the scan response carries the full unique name (`ZKC42V-XXXX`).
-The Android app also supports rewriting this NDEF message over RF as a fallback
-(see `host/nfc_ndef.py` and `docs/ANDROID_APP.md`).
+The Android app writes the NDEF message over RF using the actual connected
+device address and name. See `host/nfc_ndef.py` and [ANDROID_APP.md](ANDROID_APP.md).

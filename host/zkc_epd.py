@@ -194,6 +194,11 @@ class EpdClient:
         width, height = struct.unpack_from("<HH", data, 4)
         fmt = data[8]
         max_chunk = struct.unpack_from("<H", data, 9)[0]
+        if max_chunk == 0:
+            raise DeviceError(
+                "device is in firmware recovery mode; "
+                "install a valid App image before uploading pictures"
+            )
         if fmt != 2:
             raise DeviceError(f"unsupported device format {fmt}")
         self.max_chunk = max(1, min(240, max_chunk))

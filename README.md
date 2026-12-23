@@ -63,7 +63,7 @@ pip install -r host/requirements.txt
 ### 2. 获取或编译固件
 
 固件采用独立 Bootloader + 单 App 布局，支持重启到 Bootloader 后通过 BLE 更新 App。
-已发布的固件及下载清单位于 [firmware/releases/](firmware/releases/)。首次 J-Link 安装使用对应板型的
+当前固件版本为 **v0.2.3**，支持高速 OTA 和图片传输。固件及下载清单位于 [firmware/releases/](firmware/releases/)。首次 J-Link 安装使用对应板型的
 `*_install.bin`，之后蓝牙 OTA 使用 `latest.json` 中的 App 镜像。
 
 SDK 子集已经放在 `sdk/` 里，不用另外下载。工具链用 [ARM GNU Toolchain](https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads)（xPack 12.3.1 或官方 14.2 均可，Debian 仓库自带的旧版 GCC 14 链接会报错）。
@@ -129,13 +129,14 @@ python host/zkc_epd.py --name ZKC42V --image today.png
 - [docs/HARDWARE.md](docs/HARDWARE.md)：引脚定义、NFC 硬件、Flash 分区、烧录与恢复
 - [docs/WINDOWS.md](docs/WINDOWS.md)：Windows 使用说明和完整命令行参数
 - [docs/protocol.md](docs/protocol.md)：BLE 协议、图像格式与 NFC NDEF 契约
-- [docs/BRINGUP.md](docs/BRINGUP.md)：调屏记录、花屏排查和功耗实测
+- [docs/BRINGUP.md](docs/BRINGUP.md)：屏幕驱动、显示故障排查和功耗
 - [docs/OTA.md](docs/OTA.md)：Boot + App 升级协议、下载清单和发布流程
+- [docs/history/](docs/history/README.md)：版本演进、调试历史和详细实测记录
 
 ## 目前的限制
 
 - 只支持全刷，没有局部刷新
-- v0.2.2 固件增加高速 OTA 与图片传输，ZKC42V 已完成高速整包数据传输实测，最终启动及回读验证情况见 [OTA.md](docs/OTA.md)。首次安装新版 Bootloader 仍需 J-Link。
+- Bootloader 通过 J-Link 安装或更新，BLE OTA 支持 App 镜像更新
 - 图片收到后直接刷屏，不存 Flash
 
 ## 许可

@@ -14,7 +14,6 @@
 #define INVALID_CONN 0xFF
 #define DFU_MAX_CHUNK 236u
 #define DFU_FAST_MAX_CHUNK 240u
-#define DFU_REBOOT_DELAY_MS 6000u
 
 static const uint8_t service_uuid[16] = FREEINK_SERVICE_UUID_BYTES;
 static const uint8_t cmd_uuid[16] = FREEINK_CMD_UUID_BYTES;
@@ -144,7 +143,7 @@ static void schedule_reset(void)
 {
     s_rebooting = true;
     /* Allow the final ATT response and notification to reach the client. */
-    evt_timer_set(&s_reset_timer, DFU_REBOOT_DELAY_MS, EVT_TIMER_ONE_SHOT,
+    evt_timer_set(&s_reset_timer, FW_REBOOT_DELAY_MS, EVT_TIMER_ONE_SHOT,
                   reset_cb, NULL);
 }
 

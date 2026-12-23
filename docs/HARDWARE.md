@@ -1,21 +1,18 @@
 # 硬件、烧录与备份
 
-这份文档回答三个问题：手里的板子是什么、flash 里什么能动什么不能动、怎么备份/烧录/恢复。
-日常发图操作见 [WINDOWS.md](WINDOWS.md)；屏幕驱动怎么点亮的、坏了怎么查，见 [BRINGUP.md](BRINGUP.md)。
-
-现有固件已在两块板上点亮，后续会整体重写；换的是软件架构，本文的地址布局和操作边界不变。
+板型参数、引脚、Flash 分区与备份烧录流程。日常发图见 [WINDOWS.md](WINDOWS.md)，屏幕驱动和调试见 [BRINGUP.md](BRINGUP.md)。
 
 ## 1. 板卡档案
 
 | | ZKC21V | ZKC42V |
 |---|---|---|
-| 主控 | OM6626 | OM6626（OM ISP 串口工具与 J-Link 双重确认） |
+| 主控 | OM6626 | OM6626 |
 | 主板丝印 | `ZK_EL_OM6626_2.13_V1.1` | 未拆开确认 |
 | 屏幕 | 2.13" 黑白红，128×250（可视 122） | 4.2" 黑白红，400×300 |
-| 面板控制器 | SSD1680 兼容指令集（当前驱动按此实现，实机点亮） | JD79668AA（SSD1680 兼容指令集，实机点亮） |
+| 面板控制器 | SSD1680 兼容 | JD79668AA |
 | RGB LED | 有（GPIO4/18/17） | 无，板上没焊（`BOARD_HAS_RGB_LED=0`） |
 
-两块板共用同一组 EPD 引脚、同一条 BLE 协议（format 2 双平面），固件用 `BOARD` 宏区分，一次 `make` 出两份 bin。
+两块板共用同一组 EPD 引脚及 BLE 双平面协议，编译时用 `BOARD` 选择板型。发布脚本生成两种板型的固件。
 
 4.2 的屏与控制器是靠实测行为认定的，FPC 型号没查过。换屏、换批次、换板时，先走
 [BRINGUP.md](BRINGUP.md) 第 4 节的排查流程，再动驱动。
@@ -36,10 +33,10 @@ EPD 引脚（两板相同）。SPI1，3-wire（面板只写），Mode 0，MSB fi
 
 面板电源策略由 `EPD_EN_ALWAYS_ON` 控制（`board.h`）：
 
-- `1`（默认）：首次上电后 EN 保持高，两次刷新之间不断电。这是两块屏验证过的行为，代价是面板静态漏电流。
+- `1`（默认）：首次上电后 EN 保持高，两次刷新之间不断电，存在面板静态漏电流。
 - `0`：每次刷新后断 EN，下次 `epd_init()` 重新上电，并等 20 ms 让升压电路稳定。省电，但面板若丢了深睡锁存状态可能不再更新——上场前先台架验证。
 
-无论哪种取值，EN 的第一次置高都发生在 `board_init()` 里。运行中途再开电源，升压电容的浪涌会把总线拉出毛病（PM 事故的附带结论，见 [BRINGUP.md](BRINGUP.md) 第 5 节）。
+EN 的第一次置高发生在 `board_init()`，以便面板升压电容在初始化窗口充电。刷新期间应保持 SPI1 所需时钟及面板供电稳定。
 
 RGB LED（仅 ZKC21V），低电平点亮：红 GPIO4、绿 GPIO18、蓝 GPIO17。
 
@@ -62,31 +59,25 @@ NFC 引脚（ZKC42VM-NA / ZKC21V-N 实机出厂记录 `0x4A7100` 确认，芯片
 | 信号 | GPIO | 备注 |
 |---|---|---|
 | NFC_IRQ / FD | 2 | 输入上拉，低电平有效；手机 NFC 靠近拉低约 120 ms，可从 `ULTRA_DEEP_SLEEP` 直接唤醒（即使 `GPIO19=0` 也能靠射频取电触发） |
-| NFC_EN | 19 | 输出，高电平有效；仅在独立冷上电同步 NDEF 时短暂拉高，平时保持低电平零待机耗电 |
-| NFC_SCL / SDA | 0 / 1 | 与 SWCLK / SWDIO 复用；仅在 `C_DEBUGEN == 0`（无调试器）且冷上电时短暂切 I²C0 同步 Block 1..7，随后立刻恢复 SWD |
+| NFC_EN | 19 | 输出，高电平有效，默认保持低电平 |
+| NFC_SCL / SDA | 0 / 1 | 与 SWCLK / SWDIO 复用，默认保持 SWD |
+
+`NFC_AUTO_WRITE_NDEF=0` 为默认配置，使用 Android App 或 NFC 工具通过射频写入 NDEF。可选的 I²C 自动写入仅在无调试器且冷上电时运行，结束后恢复 SWD。
 
 ## 3. Flash 布局
 
-历史出厂布局（安装新版 FreeInk 前）如下。
-
-| 地址 | 内容 | 操作边界 |
-|---|---|---|
-| 0x400000–0x403FFF | protected boot / CPFT / 工厂校准 | 不写不擦，且没有备份来源 |
-| 0x404000–0x429FFF | 原厂 recovery（155,648 B） | 旧版 FreeInk 所在位置 |
-| 0x42A000–0x477FFF | 出厂 app 镜像范围 | 新版首次安装前需完整备份 |
-| 0x480000–0x481FFF | runtime MBR / 保留区 | 不碰 |
-| 0x4F0000–0x4F1FFF | NVDS（当前固件在使用） | 备份里为空白 |
-| 0x4F9000–0x4FCFFF | 空白 | — |
-| 0x4FD000–0x4FFFFF | 出厂 NVDS / BKUP / CONF | 从未被覆盖 |
-
-当前 FreeInk 使用一个 Bootloader 和一个 App。首次安装覆盖原厂 recovery 及 App 镜像范围。
+FreeInk 使用一个 Bootloader 和一个 App，完整安装包位于 `0x404000–0x477FFF`。
 
 | 地址 | 内容 | 大小 |
 |---|---|---:|
+| `0x400000–0x403FFF` | Protected boot / CPFT / 工厂校准，保护区 | 16 KiB |
 | `0x404000–0x433FFF` | Bootloader，负责 BLE OTA 和恢复 | 192 KiB |
 | `0x434000–0x475FFF` | App | 264 KiB |
 | `0x476000–0x476FFF` | App 描述记录 | 4 KiB |
 | `0x477000–0x477FFF` | 进入 Boot 请求标记 | 4 KiB |
+| `0x478000–0x4EFFFF` | 保留区，含 `0x480000–0x481FFF` MBR 主备扇区及 `0x4A7100` 附近数据 | 保留 |
+| `0x4F0000–0x4F1FFF` | FreeInk NVDS | 8 KiB |
+| `0x4F2000–0x4FFFFF` | 保留区和原厂 NVDS / BKUP / CONF | 保留 |
 
 OTA 仅写 App 和两个状态扇区。原厂保留区域及 `0x4A7100` 附近的数据完整保留。
 正常启动校验 App 后直接跳转，镜像损坏或收到升级请求时进入 Boot 的 BLE 恢复模式。
@@ -119,6 +110,8 @@ python3 firmware/tools/release.py release -j4
 若已单独编译两个板型的 Boot 与 App，可用 `python3 firmware/tools/release.py release --package-only`
 生成安装包及清单。
 
+默认 `BLE_CONN_IDLE_MS=300000`，App 固件在连接空闲 5 分钟时主动断开。
+
 参考边界：EPD-nRF5（GPL-3.0）只作资料查阅，其代码不能进闭源固件。
 
 ## 5. 备份（每块板第一次动手前）
@@ -128,9 +121,7 @@ python3 firmware/tools/release.py release -j4
 读出范围 0x404000–0x4FFFFF，共 1,032,192 字节。
 
 - 备份从 0x404000 开始，**不含** 0x400000–0x403FFF。protected boot / CPFT / 工厂校准没有已知的再获取手段，全片擦除一次它们就永久丢失——这是"永不全片擦除"存在的全部理由。
-- 2.1 的出厂备份做过核验：S-record 连续覆盖 0x404000–0x4FFFFF、无空洞、校验和全部正确；0x404000 处的 recovery 镜像与出厂 recovery.bin、0x42A000 处的 app 镜像与出厂 OTA application.bin 的 SHA256 逐一吻合。
-- 两种板型在迁移到新版 Boot + App 前均需保留完整备份。`restore_21v.bat` 使用 `zkc21v-app-0x404000.bin`，
-  `restore_42v.bat` 使用 `zkc42v-app-0x404000.bin`。旧的 `restore-appslot-0x404000.bin` 只含原厂 recovery。
+- 核对备份起始地址与长度，确认完整读出 1,032,192 字节。`restore_21v.bat` 使用 `zkc21v-app-0x404000.bin`，`restore_42v.bat` 使用 `zkc42v-app-0x404000.bin`。
 
 ## 6. 烧录
 
@@ -170,6 +161,6 @@ erase 类命令先想清楚作用范围再敲——备份不含 0x400000–0x403
 ## 8. 板子卡死了
 
 `probe_21v.bat`（`hang_probe.jlink`）：attach → halt → 打印 PC/LR。
-把 `PC = 0x…` 那行拿来对着 `firmware/build/*.map` 符号化，通常一眼能看出卡在哪个函数
-（SPI 时钟域事故就是这么定位的，见 [BRINGUP.md](BRINGUP.md) 第 5 节）。
-看完 power-cycle 复位即可，attach 本身不破坏现场。
+结合 `firmware/build/*.elf` 使用 `arm-none-eabi-addr2line` 定位 PC/LR，检查异常状态和 Flash 访问状态。调试方法见 [BRINGUP.md](BRINGUP.md) 第 5 节。完成现场采集后重新上电。
+
+出厂布局及历史硬件记录见 [history/HARDWARE.md](history/HARDWARE.md)。

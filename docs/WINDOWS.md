@@ -76,14 +76,12 @@ py -3 host\zkc_epd.py --name ZKC21V --clear
 ## 6. 行为注记
 
 - ZKC21V 的方向补偿已内置（rotate 90 + mirror-y），横版图直接发；ZKC42V 原生横屏，什么都不用带。
-- LED 默认策略：广播时全灭，连接/传图/刷屏才亮。想要蓝灯心跳，把 `board.h` 的
-  `LED_IDLE_BLINK` 改回 1 重编固件。
+- ZKC21V 的 LED 默认在广播时熄灭，连接、传图或刷屏时点亮。需要广播蓝灯心跳时，通过 `board.h` 的 `LED_IDLE_BLINK=1` 配置；ZKC42V 无 LED。
 - 同桌两块板都在广播时，用 `--address` 点名，或先关掉另一块。
 - 刷屏期间面板黑白红闪几次属于正常工作过程；COMMIT 后最长约 30 s 完成。
-- v0.2.2 及更新固件支持图片高速传输，Python 上位机自动使用 DATA 无响应写入和累计进度确认。
+- Python 上位机自动使用 DATA 无响应写入和累计进度确认。
   旧固件继续按分块等待写响应的方式发送。屏幕自身的全刷时间不受蓝牙提速影响。
-- UUID 版本：当前固件用标准 NUS UUID（`6e400001-b5a3-f393-…`）；更早的一版固件曾把中间两段
-  字节写反（`…-a3b5-93f3-…`）。host 两种都识别、自动挑实际存在的那个；重烧最新固件后按标准走。
+- GATT 使用标准 NUS UUID（`6e400001-b5a3-f393-…`），host 同时兼容 `…-a3b5-93f3-…` UUID。
 - Windows GATT 缓存：host 已带 `winrt={"use_cached_services": False}`；仍找不到服务时，
   host 会打印当前可见的 GATT 服务/特征值列表。
 
@@ -92,7 +90,8 @@ py -3 host\zkc_epd.py --name ZKC21V --clear
 | 症状 | 处置 |
 |---|---|
 | 扫描不到设备 | 板子没电，或已被别的中心设备（常见：某台手机）连着。换 `--address` 直连，或断开占用方 |
-| 找不到 GATT 服务 | 板上是旧版固件（UUID 反转那版），重烧最新 bin |
+| 找不到 GATT 服务 | 检查固件的 GATT UUID、Windows 缓存及 host 输出的服务列表 |
+| `firmware recovery mode` 或图片 BEGIN 返回 STATE | 设备处于 Boot 模式，查询 FW_INFO 并按 [OTA.md](OTA.md) 恢复 App |
 | `--preview` 正常但屏花 | 驱动时序问题，按 [BRINGUP.md](BRINGUP.md) 第 4 节排查 |
 | 文字镜像/方向不对 | 先看 `--preview` 确认数据本身没错，再组合 `--rotate` / `--mirror` |
 | 发送特别慢 | 核对固件版本及上位机是否启用了高速 DATA 写入，见第 6 节 |
