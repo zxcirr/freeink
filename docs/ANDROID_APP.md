@@ -11,7 +11,7 @@ Android 客户端位于 `android/`，采用 Kotlin、Jetpack Compose Material 3 
 | 应用包名 | `com.freeink.app` |
 | Android 版本 | minSdk 26 / targetSdk 35 |
 | 连接方式 | NFC 唤醒、BLE 自动扫描和手动选择 |
-| 图像功能 | 相册发图、实时三色预览、画板、测试卡、清屏 |
+| 图像功能 | 创作画布、相册发图、实时三色预览、全屏展示、测试卡、清屏 |
 | 卡片功能 | 日历、富文本便签、状态牌图片 |
 | 图像传输 | 带响应 DATA 分块写入、CRC32 校验、DONE 通知 |
 | 固件更新 | 在线下载对应板型的镜像或选择本地 `*_app.bin`，支持逐块确认和高速 BLE OTA |
@@ -32,7 +32,12 @@ cd android
 
 | 文件 | 职责 |
 |---|---|
-| `MainActivity.kt` | Activity、ViewModel、设备页、图片、日历和文字界面 |
+| `MainActivity.kt` | Activity、ViewModel、导航、设备和日历界面 |
+| `editor/CanvasDocument.kt` | 预设底图、笔迹、对象几何与尺寸适配 |
+| `editor/CanvasRenderer.kt`、`editor/FloodFill.kt` | 分层绘制、导出、字形命中和连通区域填色 |
+| `editor/CanvasEditor.kt`、`editor/CanvasGesture.kt`、`editor/CanvasHistory.kt` | 工具状态、手势、像素微调、撤销和重做 |
+| `editor/EditorControls.kt`、`editor/EditorDialogs.kt` | 工具栏、预设、独立文字输入 |
+| `ui/CreationScreen.kt`、`ui/PhotoOptions.kt` | 创作页、横屏与预览、相册共用的图片调整控件 |
 | `ble/FreeInkProtocol.kt` | GATT UUID、命令帧、状态码、CRC32 |
 | `ble/FreeInkBleManager.kt` | 扫描、连接、串行 GATT 操作、图片上传和固件更新重连 |
 | `ble/FirmwareUpdate.kt` | OTA 镜像检查和固件分块传输 |
@@ -43,11 +48,11 @@ cd android
 | `cards/CalendarCardRenderer.kt` | 日历卡片绘制 |
 | `cards/CalendarOnlineClient.kt` | 在线农历、黄历、节气和节假日 |
 | `cards/WeatherClient.kt` | 在线天气及中文天气映射 |
-| `cards/TextCardRenderer.kt` | 富文本便签排版和三色渲染 |
+| `cards/TextCardRenderer.kt` | 按可视像素排版、量化富文本便签 |
+| `ui/TextEditorScreen.kt` | 便签富文本编辑、位置调整与合成预览 |
 | `cards/StatusCardRenderer.kt` | 内置状态牌卡片 |
 | `cards/StatusImageCatalog.kt` | 状态牌图片目录 |
 | `data/TagStore.kt` | 设备备注及偏好存储 |
-| `ui/CreativeScreen.kt` | 便签与画板入口 |
 | `ui/MoreScreen.kt` | 清空屏幕、状态牌、固件更新和 NFC 标签写入 |
 
 ## 3. NFC 唤醒与连接
@@ -117,6 +122,22 @@ Boot 的图片 INFO 返回有效尺寸及 `maxChunk=0`，App 据此显示恢复�
 | ZKC21V | 128×250 | 122×250 | 8,000 B |
 
 ZKC21V 的用户预览使用正常方向的 250×122 横图。生成发送字节流时，对横图顺时针旋转 90°、垂直镜像并在右侧补白至 128×250。ZKC42V 使用原生横屏。两个平面按黑平面、红平面顺序发送，位定义及 CRC 算法见 [protocol.md](protocol.md)。
+
+### 统一创作画布
+
+默认首页为「设备」，底部依次是设备、相册、日历、创作和更多。相册可以直接发送预览，也可用「在创作中编辑」将预览设为画布底图。
+
+1. 「创作」默认打开纯白空画布。选择红顶、红框或极简，然后点「编辑标题与正文」排版便签。可以选中部分文字修改字号、粗体、斜体和颜色，或调整整块文字的对齐、位置与宽度。点击「应用」后，便签和绘图会在同一张画布上预览。红框沿用原状态牌的居中布局。选择「纯色」可改背景色，选择「相册」可导入图片作为底图。切换预设会保留笔迹和可移动对象。
+2. 用画笔点按或拖动绘制。油漆按上下左右相邻的同色像素填充。图形轮廓和文字笔画可以隔开区域，点击图形内部上色后，填色会随图形一起移动。选择「文字」后点画布放置文字。矩形和圆形可以拖出尺寸，也可以点按添加。
+3. 用「移动」选中单独添加的文字、矩形或圆形，拖动定位，或用方向键逐次移动 1 个可视像素。支持撤销、重做和删除。「清空」会保留预设和背景，清除文字、图形及笔迹，可以撤销。草稿由 ViewModel 在当前会话中保留，可切换页面、横竖屏和全屏。
+4. 网格菜单可选无网格或 1、5、10、20 像素间距。点全屏会自动横屏编辑，退出后恢复原来的屏幕方向设置。点眼睛图标只看作品，轻点画面返回编辑。辅助网格和选中框不写入发送图像。
+5. 离线可在设备页或创作页切换预览尺寸。连接后以 BLE INFO 的宽、高和图像格式为准，两个已支持板型均提供黑、白、红三色。相册参数只作用于底图，发送时仅做面板方向补偿和双平面打包。未知尺寸、未知格式和恢复模式下不可发送画布。
+
+编辑时依次绘制底图、墨迹和可移动对象。每笔只在落笔时复制墨迹，移动指针时沿用同一张墨迹图。撤销和重做共享 24 步历史，不改变笔迹的操作共享墨迹图。填色按可见图像判断连通性，背景填色只写入墨迹层。发送在后台按点击时的文档合图，上传前再次校验设备地址、尺寸、格式和运行模式。
+
+在 `android/` 目录运行 `sh gradlew :app:testDebugUnitTest` 检查填色、几何和历史记录。连接已唤醒的模拟器或 Android 测试设备后运行 `sh gradlew :app:connectedDebugAndroidTest`，检查画面像素、相册、富文本、横屏、发送守卫和两种面板的发送数据。发送测试使用模拟连接，实体墨水屏的 BLE 传输及刷新需另行实测。
+
+### 相册和其他卡片
 
 相册图片支持裁剪、拉伸、旋转、镜像、黑白阈值、红色阈值和抖动，参数变化后立即刷新三色预览。日历卡片优先使用在线农历、黄历、节假日及节气，失败时回退 `cn.6tail:lunar` 本地库。天气通过 wttr.in 获取并显示中文。状态牌图片通过 `StatusImageCatalog` 管理。
 

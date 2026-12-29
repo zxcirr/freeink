@@ -64,7 +64,7 @@ data class BleDeviceCandidate(
     val rssi: Int,
 )
 
-class FreeInkBleManager(context: Context) {
+open class FreeInkBleManager(context: Context) {
     private data class DiscoveredDevice(
         val device: BluetoothDevice,
         val candidate: BleDeviceCandidate,
@@ -80,7 +80,7 @@ class FreeInkBleManager(context: Context) {
     private val pendingEvents = ArrayDeque<FreeInkProtocol.Reply>()
 
     private val _state = MutableStateFlow(BleState())
-    val state: StateFlow<BleState> = _state.asStateFlow()
+    open val state: StateFlow<BleState> = _state.asStateFlow()
 
     private val _uploadProgress = MutableStateFlow(UploadProgress())
     val uploadProgress: StateFlow<UploadProgress> = _uploadProgress.asStateFlow()
@@ -449,14 +449,14 @@ class FreeInkBleManager(context: Context) {
         }
     }
 
-    suspend fun upload(
+    open suspend fun upload(
         payload: ByteArray,
         onProgress: (UploadProgress) -> Unit = {},
     ) {
         operationMutex.withLock {
             val info = _state.value.info ?: infoLocked()
             val expected = 2 * ((info.width + 7) / 8) * info.height
-            check(info.format == 2) { "设备返回了不支持的图像格式 ${info.format}" }
+            check(info.format == FreeInkProtocol.FORMAT_BWR) { "设备返回了不支持的图像格式 ${info.format}" }
             check(payload.size == expected) {
                 "图像大小不匹配，实际 ${payload.size}，需要 $expected"
             }

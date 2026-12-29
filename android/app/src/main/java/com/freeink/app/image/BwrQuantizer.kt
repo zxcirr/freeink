@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
+import com.freeink.app.BoardType
 import kotlin.math.max
 import kotlin.math.min
 
@@ -174,6 +175,16 @@ object BwrQuantizer {
         stretch,
     )
 
+    fun forPanel(source: Bitmap, board: BoardType): QuantizedResult {
+        val small = board == BoardType.ZKC21V
+        val oriented = prepareForDevice(
+            source, board.width, board.height, isZkc21 = small,
+            rotate = if (small && source.width > source.height) 90 else 0,
+            mirrorY = small,
+        )
+        return quantize(oriented)
+    }
+
     fun prepareForDevice(
         source: Bitmap,
         width: Int,
@@ -238,11 +249,11 @@ object BwrQuantizer {
         val sourceRatio = source.width.toFloat() / source.height
         val targetRatio = width.toFloat() / height
         val crop = if (sourceRatio > targetRatio) {
-            val cropWidth = (source.height * targetRatio).toInt()
+            val cropWidth = (source.height * targetRatio).toInt().coerceAtLeast(1)
             val left = (source.width - cropWidth) / 2
             Rect(left, 0, left + cropWidth, source.height)
         } else {
-            val cropHeight = (source.width / targetRatio).toInt()
+            val cropHeight = (source.width / targetRatio).toInt().coerceAtLeast(1)
             val top = (source.height - cropHeight) / 2
             Rect(0, top, source.width, top + cropHeight)
         }

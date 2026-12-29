@@ -1,9 +1,6 @@
 package com.freeink.app.cards
 
 import android.graphics.Bitmap
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -31,9 +28,10 @@ import kotlin.math.roundToInt
 
 internal enum class TextCardTemplate(val label: String) {
     RED_HEADER("红顶"),
-    STATUS("状态牌"),
+    STATUS("红框"),
     SIMPLE("极简"),
-    BLANK("空白"),
+    SOLID("纯色"),
+    PHOTO("相册"),
 }
 
 internal data class TextBoxPlacement(
@@ -56,39 +54,24 @@ internal data class TextBoxPlacement(
     }
 }
 
-internal class TextCardDraft {
-    val title = RichTextState()
-    val body = RichTextState()
-    var template by mutableStateOf(TextCardTemplate.RED_HEADER)
-        private set
-    var titlePlacement by mutableStateOf(TextBoxPlacement(0.05f, 0.045f, 0.9f, TextAlign.Left))
-        private set
-    var bodyPlacement by mutableStateOf(TextBoxPlacement(0.05f, 0.29f, 0.9f, TextAlign.Left))
-        private set
-
-    fun setPlacement(isTitle: Boolean, placement: TextBoxPlacement) {
-        if (isTitle) titlePlacement = placement.constrained() else bodyPlacement = placement.constrained()
+internal fun TextCardTemplate.placement(title: Boolean): TextBoxPlacement {
+    val centered = this == TextCardTemplate.STATUS
+    val margin = if (centered) 0.1f else 0.05f
+    val top = when (this) {
+        TextCardTemplate.RED_HEADER -> if (title) 0.035f else 0.29f
+        TextCardTemplate.STATUS -> if (title) 0.13f else 0.39f
+        else -> if (title) 0.06f else 0.26f
     }
+    return TextBoxPlacement(margin, top, 1f - 2 * margin, if (centered) TextAlign.Center else TextAlign.Left)
+}
 
-    fun selectTemplate(value: TextCardTemplate) {
-        if (value == template) return
-        template = value
-        val centered = value == TextCardTemplate.STATUS
-        val margin = if (centered) 0.13f else 0.05f
-        val align = if (centered) TextAlign.Center else TextAlign.Left
-        val titleTop = when (value) {
-            TextCardTemplate.RED_HEADER -> 0.045f
-            TextCardTemplate.STATUS -> 0.16f
-            TextCardTemplate.SIMPLE, TextCardTemplate.BLANK -> 0.06f
-        }
-        val bodyTop = when (value) {
-            TextCardTemplate.RED_HEADER -> 0.29f
-            TextCardTemplate.STATUS -> 0.39f
-            TextCardTemplate.SIMPLE, TextCardTemplate.BLANK -> 0.24f
-        }
-        titlePlacement = TextBoxPlacement(margin, titleTop, 1f - 2 * margin, align)
-        bodyPlacement = TextBoxPlacement(margin, bodyTop, 1f - 2 * margin, align)
+// Store immutable text in the undo history. A dialog only edits a private copy.
+internal fun AnnotatedString.toEditor(): RichTextState {
+    val editor = RichTextState().setText(text)
+    for (span in spanStyles) {
+        editor.addSpanStyle(span.item, androidx.compose.ui.text.TextRange(span.start, span.end))
     }
+    return editor
 }
 
 internal fun RichTextState.toCardText(): AnnotatedString {
@@ -145,12 +128,12 @@ internal object TextCardRenderer {
             when (template) {
                 TextCardTemplate.RED_HEADER -> drawRect(red, size = Size(size.width, size.height * 0.25f))
                 TextCardTemplate.STATUS -> {
-                    val inset = size.width * 0.05f
+                    val inset = (size.width * 0.025f).roundToInt().toFloat()
                     drawRect(
                         color = red,
                         topLeft = Offset(inset, inset),
                         size = Size(size.width - 2 * inset, size.height - 2 * inset),
-                        style = Stroke(3f),
+                        style = Stroke(4f),
                     )
                 }
                 TextCardTemplate.SIMPLE -> drawRect(
@@ -159,7 +142,7 @@ internal object TextCardRenderer {
                     size = Size(size.width - 4f, size.height - 4f),
                     style = Stroke(2f),
                 )
-                TextCardTemplate.BLANK -> Unit
+                TextCardTemplate.SOLID, TextCardTemplate.PHOTO -> Unit
             }
             for ((layout, bounds) in listOf(titleLayout, bodyLayout)) {
                 clipRect(bounds.left, bounds.top, bounds.right, bounds.bottom.coerceAtMost(size.height)) {

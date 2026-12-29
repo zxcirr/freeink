@@ -12,6 +12,7 @@ object FreeInkProtocol {
     val oldCommandUuid: UUID = UUID.fromString("6e400002-a3b5-93f3-e0a9-e50e24dcca9e")
     val oldDataUuid: UUID = UUID.fromString("6e400003-a3b5-93f3-e0a9-e50e24dcca9e")
 
+    const val FORMAT_BWR = 2
     const val CMD_INFO = 0x01
     const val CMD_BEGIN = 0x02
     const val CMD_COMMIT = 0x03

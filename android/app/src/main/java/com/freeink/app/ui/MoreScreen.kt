@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -30,7 +31,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -385,10 +385,10 @@ fun MoreScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = viewModel::startFirmwareUpdate) { Text("开始更新") }
+                Button(onClick = viewModel::startFirmwareUpdate) { Text("开始更新") }
             },
             dismissButton = {
-                TextButton(onClick = viewModel::cancelFirmwareConfirmation) { Text("取消") }
+                FilledTonalButton(onClick = viewModel::cancelFirmwareConfirmation) { Text("取消") }
             },
         )
     }
@@ -440,7 +440,7 @@ private fun UpdateSourceDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                TextButton(
+                FilledTonalButton(
                     onClick = {
                         restoreDefault()
                         onDismiss()
@@ -452,14 +452,14 @@ private fun UpdateSourceDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = {
+            Button(onClick = {
                 val message = save(address)
                 if (message == null) onDismiss() else error = message
             }) {
                 Text("保存")
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        dismissButton = { FilledTonalButton(onClick = onDismiss) { Text("取消") } },
     )
 }
 
